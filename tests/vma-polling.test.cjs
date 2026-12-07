@@ -438,6 +438,166 @@ test('a shared Update can first warn through a reference when its direct inciden
   assert.deepEqual(f.events(device), expected);
 });
 
+for (const history of ['Cancel first', 'rejected warning', 'acknowledged warning']) {
+  test(`a late reference reconciles a shared Update after ${history}`, async () => {
+    const cancelFirst = history === 'Cancel first';
+    const rejected = history === 'rejected warning';
+    const acknowledged = history === 'acknowledged warning';
+    const original = message('AC', { incident: 'A C', areas: [area('Kommun', '0180')] });
+    const update = message('AB', { minute: 2, msgType: 'Update', incident: 'A B',
+      references: reference(original) });
+    const cancel = message('close-AB', { minute: 3, msgType: 'Cancel', incident: 'A B',
+      info: null, references: reference(update) });
+    let alerts = [cancelFirst ? cancel : update];
+    const fetch = async () => feed(alerts);
+    const f = fixture(fetch);
+    const trigger = f.cards.get(newCard).trigger;
+    let attempts = 0;
+    f.cards.get(newCard).trigger = async function (...args) {
+      attempts++;
+      if (rejected) throw new Error('Rejected warning');
+      await trigger.apply(this, args);
+    };
+    await f.start();
+    const device = await f.add('2425');
+    await f.advance(2000);
+    const initial = acknowledged ? [[newCard, 'A B']] : [];
+    assert.deepEqual(f.events(device), initial);
+    assert.equal(attempts, cancelFirst ? 0 : 1);
+    assert.equal(device.store.vma_poll_state.deliveries.production.length, Number(rejected));
+
+    alerts = [cancel, update];
+    await f.advance(30000);
+    assert.deepEqual(f.events(device), cancelFirst ? initial : [...initial, [cancelCard, 'A B']]);
+    assert.equal(attempts, cancelFirst ? 0 : 1);
+    const stored = device.store.vma_poll_state;
+    assert.deepEqual(stored.deliveries.production, []);
+    for (const id of ['A', 'B']) {
+      const record = new Map(stored.production).get(id);
+      assert.equal(record.version.sent, Date.parse(cancel.sent));
+      assert.ok(record.links.includes(JSON.stringify([update.sender, update.identifier, Date.parse(update.sent)])));
+    }
+    await f.app.onUninit();
+
+    alerts = [original];
+    const restarted = fixture(fetch, 'en');
+    await restarted.start();
+    const restored = await restarted.add('2425', { store: device.store });
+    await restarted.advance(2000);
+    assert.deepEqual(restarted.events(restored), []);
+    alerts = [update];
+    await restarted.advance(30000);
+    const expected = acknowledged ? [] : [[newCard, 'A B']];
+    assert.deepEqual(restarted.events(restored), expected);
+    assert.equal(restored.caps.message, 'Syntetiskt AB');
+    const records = new Map(restored.store.vma_poll_state.production);
+    assert.equal(records.get('A').display, null);
+    assert.equal(records.get('B').display, null);
+    assert.equal(records.get('C').version.sent, Date.parse(update.sent));
+
+    const english = { ...update.info[0], language: 'en', description: 'Translated AB' };
+    alerts = [update, { ...update, info: [...update.info, english] }];
+    await restarted.advance(30000);
+    assert.deepEqual(restarted.events(restored), expected);
+    assert.equal(restored.caps.message, english.description);
+  });
+}
+
+test('a pending shared warning keeps its queue position when a late reference survives the Cancel', async () => {
+  const original = message('AC', { incident: 'A C', areas: [area('Kommun', '0180')] });
+  const update = message('AB', { minute: 2, msgType: 'Update', incident: 'A B',
+    references: reference(original) });
+  const cancel = message('close-AB', { minute: 3, msgType: 'Cancel', incident: 'A B',
+    info: null, references: reference(update) });
+  let alerts = [update];
+  const f = fixture(async () => feed(alerts));
+  const trigger = f.cards.get(newCard).trigger;
+  let attempts = 0;
+  f.cards.get(newCard).trigger = async function (...args) {
+    if (++attempts === 1) throw new Error('Rejected warning');
+    await trigger.apply(this, args);
+  };
+  await f.start();
+  const device = await f.add('2425');
+  await f.advance(2000);
+  assert.deepEqual(f.events(device), []);
+
+  alerts = [cancel, update, original, update];
+  await f.advance(30000);
+  assert.deepEqual(f.events(device), [[newCard, 'A B'], [cancelCard, 'A B']]);
+  assert.equal(attempts, 2);
+  assert.equal(device.caps.message, 'Syntetiskt AB');
+  await f.advance(30000);
+  assert.equal(attempts, 2);
+});
+
+test('a shared warning acknowledgement survives a failed write in memory and stays local to the endpoint and device', async () => {
+  const shared = message('AB', { incident: 'A B' });
+  const fetch = async () => feed([shared, shared]);
+  const f = fixture(fetch);
+  await f.start();
+  const device = await f.add('2425');
+  const other = await f.add('24');
+  const save = device.setStoreValue;
+  device.setStoreValue = async (name, value) => {
+    if (f.events(device).length) throw new Error('Acknowledgement write failed');
+    await save(name, value);
+  };
+  await f.advance(2000);
+  const warning = [newCard, 'A B'];
+  assert.deepEqual(f.events(device), [warning]);
+  assert.deepEqual(f.events(other), [warning]);
+  const queue = device.store.vma_poll_state.deliveries.production;
+  assert.equal(queue.length, 1);
+  assert.deepEqual(queue[0].incidentIds, ['A', 'B']);
+  assert.equal(f.errors.length, 1);
+
+  device.setStoreValue = save;
+  await f.advance(30000);
+  assert.deepEqual(f.events(device), [warning]);
+  assert.deepEqual(device.store.vma_poll_state.deliveries.production, []);
+  await device.changeMode(true);
+  await f.advance(100);
+  assert.deepEqual(f.events(device), [warning, warning]);
+  assert.deepEqual(f.events(other), [warning]);
+  await device.changeMode(false);
+  await f.advance(100);
+  assert.deepEqual(f.events(device), [warning, warning]);
+});
+
+test('old polling stores preserve an active shared warning and retry an explicitly pending one', async () => {
+  const original = message('AC', { incident: 'A C', areas: [area('Kommun', '0180')] });
+  const update = message('AB', { minute: 2, msgType: 'Update', incident: 'A B',
+    references: reference(original) });
+  let alerts = [update];
+  const fetch = async () => feed(alerts);
+  const f = fixture(fetch);
+  const trigger = f.cards.get(newCard).trigger;
+  f.cards.get(newCard).trigger = async function (device, ...args) {
+    if (device.getData().id === '24') throw new Error('Rejected warning');
+    await trigger.call(this, device, ...args);
+  };
+  await f.start();
+  const active = await f.add('2425');
+  const pending = await f.add('24');
+  await f.advance(2000);
+  assert.deepEqual(f.events(active), [[newCard, 'A B']]);
+  assert.deepEqual(f.events(pending), []);
+  await f.app.onUninit();
+
+  delete active.store.vma_poll_state.acknowledgedWarnings;
+  delete pending.store.vma_poll_state.acknowledgedWarnings;
+  alerts = [original, update];
+  const restarted = fixture(fetch);
+  await restarted.start();
+  const restoredActive = await restarted.add('2425', { store: active.store });
+  const restoredPending = await restarted.add('24', { store: pending.store });
+  await restarted.advance(2000);
+  assert.deepEqual(restarted.events(restoredActive), []);
+  assert.deepEqual(restarted.events(restoredPending), [[newCard, 'A B']]);
+  assert.equal(new Map(restoredActive.store.vma_poll_state.production).get('C').version.sent, Date.parse(update.sent));
+});
+
 test('legacy stored alert maps and arrays restore existing devices without replay', async () => {
   let alerts = [translated];
   const f = fixture(async () => feed(alerts));

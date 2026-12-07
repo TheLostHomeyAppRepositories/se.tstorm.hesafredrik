@@ -9,6 +9,46 @@ function endpointFor(settings) {
   return settings.test_mode === true ? 'test' : 'production';
 }
 
+function activeWarningKeys(records) {
+  const active = new Set();
+  for (const { version, display } of records.values()) {
+    if (display) active.add(version.key);
+  }
+  return active;
+}
+
+function restoreAcknowledgements(records, deliveries, keys) {
+  if (keys) return new Set(keys);
+  // Older stores only give us the current display and pending queue. Preserve
+  // active warnings without a pending delivery and leave historical links alone.
+  const active = activeWarningKeys(records);
+  for (const { cancel, key } of deliveries) {
+    if (!cancel) active.delete(key);
+  }
+  return active;
+}
+
+function reconcileDeliveries(records, queued, notifications, acknowledged) {
+  const active = activeWarningKeys(records);
+  const known = new Set(acknowledged);
+  // Keep the queue position for retries and discard warnings with no remaining
+  // applicable incident, even if a replay in this poll preceded their Cancel.
+  const pending = queued.filter(({ cancel, key }) => {
+    if (cancel) return true;
+    const retain = !known.has(key) && active.has(key);
+    known.add(key);
+    return retain;
+  });
+  for (const notification of notifications) {
+    const { cancel, key } = notification;
+    if (cancel || !known.has(key)) {
+      pending.push(notification);
+      if (!cancel) known.add(key);
+    }
+  }
+  return pending;
+}
+
 class MyDevice extends Device {
 
   async onInit() {
@@ -22,6 +62,12 @@ class MyDevice extends Device {
       test: new Map(stored && stored.test ? stored.test : []),
     };
     this.deliveries = stored && stored.deliveries ? stored.deliveries : { production: [], test: [] };
+    const acknowledged = stored && stored.acknowledgedWarnings;
+    this.acknowledgedWarnings = {
+      production: restoreAcknowledgements(this.records.production, this.deliveries.production, acknowledged && acknowledged.production),
+      test: restoreAcknowledgements(this.records.test, this.deliveries.test, acknowledged && acknowledged.test),
+    };
+    this.migrationPending = Boolean(stored && !acknowledged);
     if (!stored) await this.migrateIncidents(endpoint);
 
     this.onoff = this.getStoreValue('onoff') !== false;
@@ -67,14 +113,10 @@ class MyDevice extends Device {
       const changed = records.size !== previous.size
         || [...records].some(([id, record]) => record !== previous.get(id));
       const queued = staged ? staged.deliveries : this.deliveries[endpoint];
-      // Reconcile deferred warnings with the new CAP state before attempting delivery.
-      const pending = queued.filter(({ cancel, key, incidentIds }) => cancel || incidentIds.some((id) => {
-        const record = records.get(id);
-        return record && record.display && record.version.key === key;
-      }));
-      if (staged || changed || pending.length !== queued.length || notifications.length
-        || this.migrationPending || this.deliveryDirty) {
-        const deliveries = [...pending, ...notifications];
+      const deliveries = reconcileDeliveries(records, queued, notifications, this.acknowledgedWarnings[endpoint]);
+      const queueChanged = deliveries.length !== queued.length
+        || deliveries.some((delivery, index) => delivery !== queued[index]);
+      if (staged || changed || queueChanged || this.migrationPending || this.deliveryDirty) {
         const nextRecords = { production: this.records.production, test: this.records.test };
         const nextDeliveries = { production: this.deliveries.production, test: this.deliveries.test };
         nextRecords[endpoint] = records;
@@ -98,7 +140,7 @@ class MyDevice extends Device {
   async deliverPending(endpoint, canDeliver) {
     for (const delivery of this.deliveries[endpoint]) {
       if (!canDeliver()) return;
-      const { cancel, tokens } = delivery;
+      const { cancel, key, tokens } = delivery;
       try {
         if (cancel) await this.driver.triggerVMACancel(this, tokens, {});
         else await this.driver.triggerVMA(this, tokens, {});
@@ -109,6 +151,7 @@ class MyDevice extends Device {
 
       // Keep the acknowledgement in memory if the write fails. A crash before
       // the write succeeds may cause another delivery after restart.
+      if (!cancel) this.acknowledgedWarnings[endpoint].add(key);
       this.deliveries[endpoint] = this.deliveries[endpoint].filter((item) => item !== delivery);
       this.deliveryDirty = true;
       await this.saveState(this.records, this.deliveries);
@@ -122,7 +165,15 @@ class MyDevice extends Device {
   }
 
   async saveState({ production, test }, deliveries) {
-    await this.setStoreValue(STORE_KEY, { production: [...production], test: [...test], deliveries });
+    await this.setStoreValue(STORE_KEY, {
+      production: [...production],
+      test: [...test],
+      deliveries,
+      acknowledgedWarnings: {
+        production: [...this.acknowledgedWarnings.production],
+        test: [...this.acknowledgedWarnings.test],
+      },
+    });
     this.deliveryDirty = false;
   }
 
@@ -131,6 +182,7 @@ class MyDevice extends Device {
     if (!stored || typeof stored !== 'object') return;
     const alerts = normalizeAlerts(Object.values(stored), endpoint);
     this.applyAlerts(this.records[endpoint], alerts);
+    this.acknowledgedWarnings[endpoint] = activeWarningKeys(this.records[endpoint]);
     try {
       await this.saveState(this.records, this.deliveries);
     } catch (error) {

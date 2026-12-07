@@ -140,19 +140,14 @@ function applyAlert(records, alert, deviceCode, language) {
   }
   for (const id of related) targets.add(id);
   const sharedWarning = !cancel && ids.length > 1;
-  // A shared warning records its key on every named incident. A late reference
-  // can add targets on replay without making the warning new again.
-  const sharedReplay = sharedWarning && ids.every((id) => {
-    const record = records.get(id);
-    return record && record.links.includes(version.key);
-  });
   // A newer linked record can supersede an alias of a single incident.
   const supersededAlias = !cancel && !sharedWarning
     && [...related].some((id) => compareVersions(version, records.get(id).version) < 0);
   // Only keep unambiguous aliases, or tombstones for explicit Cancel references.
   const unresolvedLinks = cancel || (targets.size === 1 && references.length === 1) ? unknownReferences : [];
   const display = cancel ? null : getDisplay(alert, deviceCode, language);
-  const replaced = new Map();
+  const cancelled = new Map();
+  const applicable = [];
   let alreadySeen = false;
 
   for (const id of targets) {
@@ -165,6 +160,7 @@ function applyAlert(records, alert, deviceCode, language) {
     if (order <= 0) {
       const betterDisplay = order === 0 && display && (!previous.display || display.rank > previous.display.rank);
       if (order === 0 || seen) alreadySeen = true;
+      if (order === 0 && display) applicable.push(id);
       if (betterDisplay || links !== knownLinks) {
         records.set(id, {
           version: previous.version,
@@ -177,24 +173,23 @@ function applyAlert(records, alert, deviceCode, language) {
 
     if (seen) alreadySeen = true;
     records.set(id, { version, links, display });
-    if (sharedWarning && seen) continue;
-    if (previous && previous.display) replaced.set(id, previous);
-    if (display) replaced.set(id, records.get(id));
+    if (cancel && previous && previous.display) cancelled.set(id, previous);
+    if (display) applicable.push(id);
   }
 
-  if ((sharedWarning ? sharedReplay : alreadySeen) || !replaced.size) return null;
   if (cancel) {
-    const { message, area } = latestDisplay(replaced);
+    if (alreadySeen || !cancelled.size) return null;
+    const { message, area } = latestDisplay(cancelled);
     return { cancel, tokens: { message, area, incident_id: ids.join(' ') } };
   }
-  if (!display) return null;
+  // Shared versions are eligible through any current target. Delivery history
+  // decides whether to warn, since an incident link may come from a Cancel.
+  if ((!sharedWarning && alreadySeen) || !applicable.length) return null;
   const tokens = { incident_id: ids.join(' ') };
   Object.assign(tokens, display.tokens);
+  // Keep the persisted queue readable by earlier app versions.
   return {
-    cancel,
-    key: version.key,
-    incidentIds: [...replaced.keys()],
-    tokens,
+    cancel, key: version.key, incidentIds: applicable, tokens,
   };
 }
 
