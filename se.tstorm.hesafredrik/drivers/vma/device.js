@@ -14,6 +14,7 @@ class MyDevice extends Device {
   async onInit() {
     this.revision = 0;
     this.pendingWork = Promise.resolve();
+    this.pendingState = {};
     const endpoint = endpointFor(this.getSettings());
     const stored = this.getStoreValue(STORE_KEY);
     this.records = {
@@ -59,23 +60,30 @@ class MyDevice extends Device {
       if (!canDeliver()) return;
 
       const { endpoint } = target;
-      const previous = this.records[endpoint];
+      const staged = this.pendingState[endpoint];
+      const previous = staged ? staged.records : this.records[endpoint];
       const records = new Map(previous);
       const notifications = this.applyAlerts(records, alerts);
       const changed = records.size !== previous.size
         || [...records].some(([id, record]) => record !== previous.get(id));
-      const queued = this.deliveries[endpoint];
+      const queued = staged ? staged.deliveries : this.deliveries[endpoint];
       // Reconcile deferred warnings with the new CAP state before attempting delivery.
       const pending = queued.filter(({ cancel, key, incidentIds }) => cancel || incidentIds.some((id) => {
         const record = records.get(id);
         return record && record.display && record.version.key === key;
       }));
-      if (changed || pending.length !== queued.length || notifications.length
+      if (staged || changed || pending.length !== queued.length || notifications.length
         || this.migrationPending || this.deliveryDirty) {
-        const nextRecords = { ...this.records, [endpoint]: records };
-        const nextDeliveries = { ...this.deliveries, [endpoint]: [...pending, ...notifications] };
+        const deliveries = [...pending, ...notifications];
+        const nextRecords = { production: this.records.production, test: this.records.test };
+        const nextDeliveries = { production: this.deliveries.production, test: this.deliveries.test };
+        nextRecords[endpoint] = records;
+        nextDeliveries[endpoint] = deliveries;
+        // A later poll may omit these alerts. Keep this endpoint's state until the write succeeds.
+        this.pendingState[endpoint] = { records, deliveries };
         // Store incident state and queued deliveries in one write.
         await this.saveState(nextRecords, nextDeliveries);
+        delete this.pendingState[endpoint];
         this.records = nextRecords;
         this.deliveries = nextDeliveries;
         this.migrationPending = false;
@@ -151,7 +159,7 @@ class MyDevice extends Device {
   async onSettings({ newSettings, changedKeys }) {
     if (!changedKeys.includes('test_mode')) return;
     this.revision += 1;
-    const modeChange = Symbol();
+    const modeChange = Symbol('VMA mode change');
     this.modeChange = modeChange;
     this.expectedEndpoint = endpointFor(newSettings);
     this.switchingMode = true;

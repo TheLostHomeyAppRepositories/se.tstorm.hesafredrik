@@ -65,7 +65,9 @@ function normalizeAlerts(alerts, endpoint) {
     }).filter(Boolean);
     const info = items(alert.info).map(normalizeInfo).filter(Boolean);
     if (!info.length && msgType !== 'Cancel') continue;
-    result.push({ ids, version: { key, sent, order }, msgType, status, references, info });
+    result.push({
+      ids, version: { key, sent, order }, msgType, status, references, info,
+    });
   }
   return result.sort((a, b) => compareVersions(a.version, b.version));
 }
@@ -118,7 +120,9 @@ function addLinks(previous, links) {
 }
 
 function applyAlert(records, alert, deviceCode, language) {
-  const { ids, version, references, msgType } = alert;
+  const {
+    ids, version, references, msgType,
+  } = alert;
   const cancel = msgType === 'Cancel';
   const targets = new Set(ids);
   const related = new Set();
@@ -135,7 +139,10 @@ function applyAlert(records, alert, deviceCode, language) {
     }
   }
   for (const id of related) targets.add(id);
-  const superseded = [...related].some((id) => compareVersions(version, records.get(id).version) < 0);
+  const sharedWarning = !cancel && ids.length > 1;
+  // A newer linked record can supersede an alias of a single incident.
+  const supersededAlias = !cancel && !sharedWarning
+    && [...related].some((id) => compareVersions(version, records.get(id).version) < 0);
   // Only keep unambiguous aliases, or tombstones for explicit Cancel references.
   const unresolvedLinks = cancel || (targets.size === 1 && references.length === 1) ? unknownReferences : [];
   const display = cancel ? null : getDisplay(alert, deviceCode, language);
@@ -144,33 +151,44 @@ function applyAlert(records, alert, deviceCode, language) {
 
   for (const id of targets) {
     const previous = records.get(id);
-    if (!previous && superseded && !cancel) continue;
+    if (!previous && supersededAlias) continue;
     const order = previous ? compareVersions(version, previous.version) : 1;
     const knownLinks = previous ? previous.links : [];
+    const seen = knownLinks.includes(version.key);
     const links = addLinks(knownLinks, [version.key, ...unresolvedLinks]);
     if (order <= 0) {
       const betterDisplay = order === 0 && display && (!previous.display || display.rank > previous.display.rank);
-      if (order === 0 || knownLinks.includes(version.key)) alreadySeen = true;
+      if (order === 0 || seen) alreadySeen = true;
       if (betterDisplay || links !== knownLinks) {
-        records.set(id, { ...previous, links, display: betterDisplay ? display : previous.display });
+        records.set(id, {
+          version: previous.version,
+          links,
+          display: betterDisplay ? display : previous.display,
+        });
       }
       continue;
     }
 
-    if (previous && knownLinks.includes(version.key)) alreadySeen = true;
+    if (seen) alreadySeen = true;
     records.set(id, { version, links, display });
+    if (sharedWarning && seen) continue;
     if (previous && previous.display) replaced.set(id, previous);
     if (display) replaced.set(id, records.get(id));
   }
 
-  if (alreadySeen || !replaced.size) return null;
+  if ((!sharedWarning && alreadySeen) || !replaced.size) return null;
   if (cancel) {
     const { message, area } = latestDisplay(replaced);
     return { cancel, tokens: { message, area, incident_id: ids.join(' ') } };
   }
-  return display && {
-    cancel, key: version.key, incidentIds: [...replaced.keys()],
-    tokens: { ...display.tokens, incident_id: ids.join(' ') },
+  if (!display) return null;
+  const tokens = { incident_id: ids.join(' ') };
+  Object.assign(tokens, display.tokens);
+  return {
+    cancel,
+    key: version.key,
+    incidentIds: [...replaced.keys()],
+    tokens,
   };
 }
 

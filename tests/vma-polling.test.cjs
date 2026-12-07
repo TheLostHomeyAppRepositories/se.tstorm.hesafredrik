@@ -397,6 +397,152 @@ test('legacy stored alert maps and arrays restore existing devices without repla
   assert.equal(regional.caps.message, null);
 });
 
+for (const arrival of ['Cancel first', 'Alert first', 'Cancel first with B already active']) {
+  test(`a shared Alert keeps B active and respects the A tombstone (${arrival})`, async () => {
+    const cancelFirst = arrival !== 'Alert first';
+    const existingB = arrival === 'Cancel first with B already active';
+    const b = message('B');
+    const shared = message('AB', { minute: 2, incident: 'A B' });
+    const cancelA = message('close-A', { minute: 3, msgType: 'Cancel', incident: 'A',
+      info: null, references: reference(shared) });
+    const updateB = message('update-B', { minute: 4, msgType: 'Update', incident: 'B' });
+    const cancelB = message('close-B', { minute: 5, msgType: 'Cancel', incident: 'B',
+      info: null, references: reference(updateB) });
+    let alerts = [...(existingB ? [b] : []), cancelFirst ? cancelA : shared];
+    const f = fixture(async () => feed(alerts));
+    await f.start();
+    const device = await f.add('24');
+    await f.advance(2000);
+    alerts = [cancelFirst ? shared : cancelA];
+    await f.advance(30000);
+    const expected = [...(existingB ? [[newCard, 'B']] : []), [newCard, 'A B']];
+    if (!cancelFirst) expected.push([cancelCard, 'A']);
+    assert.deepEqual(f.events(device), expected);
+    assert.equal(device.caps.message, 'Syntetiskt AB');
+    const records = new Map(device.store.vma_poll_state.production);
+    assert.equal(records.get('A').display, null);
+    assert.equal(records.get('A').version.sent, Date.parse(cancelA.sent));
+    assert.equal(records.get('B').version.sent, Date.parse(shared.sent));
+    assert.ok(records.get('B').display);
+
+    alerts = [shared, updateB, b];
+    await f.advance(30000);
+    expected.push([newCard, 'B']);
+    assert.deepEqual(f.events(device), expected);
+    assert.equal(device.caps.message, 'Syntetiskt update-B');
+    alerts = [cancelB, shared];
+    await f.advance(30000);
+    expected.push([cancelCard, 'B']);
+    assert.deepEqual(f.events(device), expected);
+    assert.equal(device.caps.alarm_generic, false);
+    assert.equal(device.caps.message, null);
+    assert.deepEqual(new Map(device.store.vma_poll_state.production).get('A'), records.get('A'));
+  });
+}
+
+for (const endpoint of ['production', 'test']) {
+  test(`a rejected store write retains an omitted Cancel on ${endpoint}`, async () => {
+    const status = endpoint === 'test' ? 'Test' : 'Actual';
+    const testing = endpoint === 'test';
+    const other = message('remaining', { status });
+    const warning = message('warning', { minute: 2, status });
+    const cancel = message('clear', { minute: 3, msgType: 'Cancel', incident: 'warning', info: null, status });
+    let alerts = [other, warning];
+    const f = fixture(async current => feed(current === endpoint ? alerts : []));
+    await f.start();
+    const device = await f.add('2425', { testing });
+    const unaffected = await f.add('24', { testing });
+    await f.advance(2000);
+    const initial = [[newCard, 'remaining'], [newCard, 'warning']];
+    assert.deepEqual(f.events(device), initial);
+    const save = device.setStoreValue;
+    device.setStoreValue = async () => { throw new Error('Temporary store failure'); };
+    alerts = [cancel];
+    await f.advance(30000);
+    assert.equal(device.caps.message, 'Syntetiskt warning');
+    assert.deepEqual(f.events(device), initial);
+    const expected = [...initial, [cancelCard, 'warning']];
+    assert.deepEqual(f.events(unaffected), expected);
+    assert.equal(unaffected.caps.message, 'Syntetiskt remaining');
+
+    alerts = [];
+    await f.advance(30000);
+    assert.deepEqual(f.events(device), initial);
+    device.setStoreValue = save;
+    await f.advance(30000);
+    assert.deepEqual(f.events(device), expected);
+    assert.equal(device.caps.message, 'Syntetiskt remaining');
+    assert.equal(device.caps.alarm_generic, true);
+    alerts = [warning, cancel];
+    await f.advance(30000);
+    assert.deepEqual(f.events(device), expected);
+    assert.deepEqual(f.events(unaffected), expected);
+    assert.equal(f.errors.length, 2);
+  });
+}
+
+test('a failed production Cancel stays pending across a mode switch and precedes a newer warning', async () => {
+  const warning = message('warning');
+  const cancel = message('clear', { minute: 2, msgType: 'Cancel', incident: 'warning', info: null });
+  const reopened = message('reopened', { minute: 3, incident: 'warning' });
+  const testWarning = message('test-warning', { incident: 'warning', status: 'Test' });
+  let production = [warning];
+  const f = fixture(async endpoint => feed(endpoint === 'production' ? production : [testWarning]));
+  await f.start();
+  const device = await f.add('24');
+  await f.advance(2000);
+  const save = device.setStoreValue;
+  device.setStoreValue = async () => { throw new Error('Temporary store failure'); };
+  production = [cancel];
+  await f.advance(30000);
+  device.setStoreValue = save;
+
+  await device.changeMode(true);
+  await f.advance(100);
+  const expected = [[newCard, 'warning'], [newCard, 'warning']];
+  assert.deepEqual(f.events(device), expected);
+  assert.equal(device.caps.message, 'Syntetiskt test-warning');
+  const productionRecord = new Map(device.store.vma_poll_state.production).get('warning');
+  assert.equal(productionRecord.version.sent, Date.parse(warning.sent));
+
+  production = [reopened];
+  await device.changeMode(false);
+  await f.advance(100);
+  expected.push([cancelCard, 'warning'], [newCard, 'warning']);
+  assert.deepEqual(f.events(device), expected);
+  assert.equal(device.caps.message, 'Syntetiskt reopened');
+  const lateCancel = message('late-clear', { minute: 2, msgType: 'Cancel', incident: 'warning',
+    references: reference(warning), info: null });
+  production = [cancel, lateCancel];
+  await f.advance(30000);
+  assert.deepEqual(f.events(device), expected);
+  assert.equal(device.caps.message, 'Syntetiskt reopened');
+});
+
+test('a restart before the first successful Cancel write restores the last durable warning', async () => {
+  const warning = message('warning');
+  const cancel = message('clear', { minute: 2, msgType: 'Cancel', incident: 'warning', info: null });
+  let alerts = [warning];
+  const f = fixture(async () => feed(alerts));
+  await f.start();
+  const device = await f.add('24');
+  await f.advance(2000);
+  device.setStoreValue = async () => { throw new Error('Temporary store failure'); };
+  alerts = [cancel];
+  await f.advance(30000);
+  assert.equal(f.errors.length, 1);
+  await f.app.onUninit();
+
+  alerts = [];
+  const restarted = fixture(async () => feed(alerts));
+  await restarted.start();
+  const restored = await restarted.add('24', { store: device.store });
+  await restarted.advance(2000);
+  assert.equal(restored.caps.message, 'Syntetiskt warning');
+  assert.equal(restored.caps.alarm_generic, true);
+  assert.deepEqual(restarted.events(restored), []);
+});
+
 test('a rejected device storage write has no partial effects and retries independently from another device', async () => {
   const alert = message('one');
   const cancel = message('clear', { minute: 2, msgType: 'Cancel', incident: 'one', info: null });
