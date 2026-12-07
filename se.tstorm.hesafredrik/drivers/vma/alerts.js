@@ -140,6 +140,12 @@ function applyAlert(records, alert, deviceCode, language) {
   }
   for (const id of related) targets.add(id);
   const sharedWarning = !cancel && ids.length > 1;
+  // A shared warning records its key on every named incident. A late reference
+  // can add targets on replay without making the warning new again.
+  const sharedReplay = sharedWarning && ids.every((id) => {
+    const record = records.get(id);
+    return record && record.links.includes(version.key);
+  });
   // A newer linked record can supersede an alias of a single incident.
   const supersededAlias = !cancel && !sharedWarning
     && [...related].some((id) => compareVersions(version, records.get(id).version) < 0);
@@ -176,7 +182,7 @@ function applyAlert(records, alert, deviceCode, language) {
     if (display) replaced.set(id, records.get(id));
   }
 
-  if ((!sharedWarning && alreadySeen) || !replaced.size) return null;
+  if ((sharedWarning ? sharedReplay : alreadySeen) || !replaced.size) return null;
   if (cancel) {
     const { message, area } = latestDisplay(replaced);
     return { cancel, tokens: { message, area, incident_id: ids.join(' ') } };

@@ -380,6 +380,64 @@ test('late translation of a CAP identifier updates the display without replaying
   assert.deepEqual(f.events(device), [[newCard, translated.incidents]]);
 });
 
+for (const lateTranslation of [false, true]) {
+  test(`a shared Update does not warn again when a late reference expands its targets (translation: ${lateTranslation})`, async () => {
+    const original = message('AC', { incident: 'A C' });
+    const update = message('AB', { minute: 2, msgType: 'Update', incident: 'A B',
+      references: reference(original) });
+    const english = { ...update.info[0], language: 'en', description: 'Translated AB' };
+    let alerts = [update];
+    const f = fixture(async () => feed(alerts), 'en');
+    await f.start();
+    const device = await f.add('2425');
+    await f.advance(2000);
+    assert.deepEqual(f.events(device), [[newCard, 'A B']]);
+    assert.equal(f.flow[0].tokens.message, 'Syntetiskt AB');
+
+    alerts = [original];
+    await f.advance(30000);
+    const expected = [[newCard, 'A B'], [newCard, 'A C']];
+    assert.deepEqual(f.events(device), expected);
+    assert.equal(new Map(device.store.vma_poll_state.production).get('C').version.sent, Date.parse(original.sent));
+
+    alerts = [lateTranslation ? { ...update, info: [...update.info, english] } : update];
+    await f.advance(30000);
+    const display = lateTranslation ? english.description : update.info[0].description;
+    const records = new Map(device.store.vma_poll_state.production);
+    assert.equal(records.get('C').version.sent, Date.parse(update.sent));
+    assert.equal(device.caps.message, display);
+    assert.deepEqual(f.events(device), expected);
+  });
+}
+
+test('a shared Update can first warn through a reference when its direct incidents are closed', async () => {
+  const original = message('AC', { incident: 'A C', areas: [area('Kommun', '0180')] });
+  const update = message('AB', { minute: 2, msgType: 'Update', incident: 'A B',
+    references: reference(original) });
+  const cancelA = message('close-A', { minute: 3, msgType: 'Cancel', incident: 'A',
+    info: null, references: reference(update) });
+  const cancelB = message('close-B', { minute: 4, msgType: 'Cancel', incident: 'B', info: null });
+  let alerts = [original];
+  const f = fixture(async () => feed(alerts));
+  await f.start();
+  const device = await f.add('2425');
+  await f.advance(2000);
+  alerts = [cancelA, cancelB];
+  await f.advance(30000);
+  assert.deepEqual(f.events(device), []);
+
+  alerts = [update];
+  await f.advance(30000);
+  const expected = [[newCard, 'A B']];
+  assert.deepEqual(f.events(device), expected);
+  const records = new Map(device.store.vma_poll_state.production);
+  assert.equal(records.get('A').display, null);
+  assert.equal(records.get('B').display, null);
+  assert.equal(records.get('C').display.tokens.message, 'Syntetiskt AB');
+  await f.advance(30000);
+  assert.deepEqual(f.events(device), expected);
+});
+
 test('legacy stored alert maps and arrays restore existing devices without replay', async () => {
   let alerts = [translated];
   const f = fixture(async () => feed(alerts));
