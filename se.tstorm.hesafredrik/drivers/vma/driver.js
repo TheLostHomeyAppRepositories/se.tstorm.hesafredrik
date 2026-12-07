@@ -7,73 +7,35 @@ const { AreaCodes } = require('./areacodes');
 
 class MyDriver extends Driver {
 
-  pairingCounty = null;
-
   /**
    * onInit is called when the driver is initialized.
    */
   async onInit() {
     this.log('VMA driver has been initialized');
+    this.pairingCounty = null;
 
     this._vma_trigger = this.homey.flow.getDeviceTriggerCard('vma_trigger');
     this._vma_cancel_trigger = this.homey.flow.getDeviceTriggerCard('vma_cancel_trigger');
 
-    // Register run listener to validate trigger conditions
-    // Note: This only runs when a flow actually triggers, not during device pairing
-    this._vma_trigger.registerRunListener(async (args, state) => {
+    const isEnabled = async ({ device }) => {
       try {
-        // Validate if device is on before allowing trigger
-        if (args.device) {
-          const onoff = await args.device.getCapabilityValue('onoff');
-          if (!onoff) {
-            this.log('VMA trigger blocked: device is off');
-            return false;
-          }
-        }
-
-        // Validate message exists
-        if (!state || !state.message) {
-          this.log('VMA trigger blocked: no message in state');
-          return false;
-        }
-
-        return true;
+        return !device || Boolean(await device.getCapabilityValue('onoff'));
       } catch (error) {
-        this.error('Error in flow run listener:', error);
+        this.error('Failed to check whether the VMA device is enabled:', error);
         return false;
       }
-    });
-
-    // Register run listener for cancellation trigger
-    this._vma_cancel_trigger.registerRunListener(async (args, state) => {
-      try {
-        // Validate if device is on before allowing trigger
-        if (args.device) {
-          const onoff = await args.device.getCapabilityValue('onoff');
-          if (!onoff) {
-            this.log('VMA cancel trigger blocked: device is off');
-            return false;
-          }
-        }
-
-        return true;
-      } catch (error) {
-        this.error('Error in flow cancel run listener:', error);
-        return false;
-      }
-    });
+    };
+    this._vma_trigger.registerRunListener(isEnabled);
+    this._vma_cancel_trigger.registerRunListener(isEnabled);
   }
 
-  triggerVMA(device, tokens, state) {
-    this._vma_trigger
-      .trigger(device, tokens, state)
-      .catch(this.error);
+  async triggerVMA(device, tokens, state) {
+    if (typeof tokens.message !== 'string' || !tokens.message.trim()) return;
+    await this._vma_trigger.trigger(device, tokens, state);
   }
 
-  triggerVMACancel(device, tokens, state) {
-    this._vma_cancel_trigger
-      .trigger(device, tokens, state)
-      .catch(this.error);
+  async triggerVMACancel(device, tokens, state) {
+    await this._vma_cancel_trigger.trigger(device, tokens, state);
   }
 
   /**
@@ -125,7 +87,7 @@ class MyDriver extends Driver {
 
       // Ignore empty or separator selection
       if (!data || !data.id || data.id === 'separator' || data.id === '') {
-        this.log('Invalid selection, ignoring:', data?.id);
+        this.log('Invalid selection, ignoring:', data && data.id);
         return;
       }
 
@@ -178,10 +140,12 @@ class MyDriver extends Driver {
       };
       devices.push(device);
     } else {
-      Object.keys(AreaCodes[this.pairingCounty]).forEach((code) => {
+      const county = AreaCodes[this.pairingCounty];
+      devices.push({ name: `VMA ${this.pairingCounty} ${county.name}`, data: { id: this.pairingCounty } });
+      Object.keys(county).forEach((code) => {
         if (code === 'name') return;
         // Get code and name
-        const name = AreaCodes[this.pairingCounty][code];
+        const name = county[code];
         const device = {
           name: `VMA ${code} ${name}`,
           data: {

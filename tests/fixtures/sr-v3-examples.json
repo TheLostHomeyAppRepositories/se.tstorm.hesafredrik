@@ -1,0 +1,274 @@
+{
+  "timestamp": "2024-08-20T16:29:22+02:00",
+  "alerts": [
+    {
+      "identifier": "FIXTURE-CAP-1",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-20T02:56:09+02:00",
+      "status": "Actual",
+      "msgType": "Alert",
+      "scope": "Public",
+      "references": null,
+      "note": null,
+      "incidents": "FIXTURE-VMA-1",
+      "info": [
+        {
+          "language": "sv-SE",
+          "category": [
+            "Safety"
+          ],
+          "event": "Exempelhändelse",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-08-27T02:56:09+02:00",
+          "senderName": "Fixture",
+          "description": "Syntetiskt exempel 1",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": [
+            {
+              "valueName": "SRChannelId",
+              "value": "fixture-value"
+            }
+          ],
+          "area": [
+            {
+              "areaDesc": "Dorotea kommun (Västerbottens län)",
+              "geocode": [
+                {
+                  "valueName": "Kommun",
+                  "value": "2425"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "language": "en-US",
+          "category": [
+            "Safety"
+          ],
+          "event": "Fixture event",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-08-27T02:56:09+02:00",
+          "senderName": "Fixture",
+          "description": "Synthetic fixture 1",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": [
+            {
+              "valueName": "SRChannelId",
+              "value": "fixture-value"
+            }
+          ],
+          "area": [
+            {
+              "areaDesc": "Dorotea kommun (Västerbottens län)",
+              "geocode": [
+                {
+                  "valueName": "Kommun",
+                  "value": "2425"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "FIXTURE-CAP-2",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-20T06:59:55+02:00",
+      "status": "Actual",
+      "msgType": "Alert",
+      "scope": "Public",
+      "references": null,
+      "note": null,
+      "incidents": "FIXTURE-VMA-2",
+      "info": [
+        {
+          "language": "sv-SE",
+          "category": [
+            "Safety"
+          ],
+          "event": "Exempelhändelse",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-08-27T06:59:55+02:00",
+          "senderName": "Fixture",
+          "description": "Syntetiskt exempel 2",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": [
+            {
+              "valueName": "SRChannelId",
+              "value": "fixture-value"
+            }
+          ],
+          "area": [
+            {
+              "areaDesc": "Dals-Eds kommun (Västra Götalands län)",
+              "geocode": [
+                {
+                  "valueName": "Kommun",
+                  "value": "1438"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "FIXTURE-CAP-3",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-20T09:41:55+02:00",
+      "status": "Actual",
+      "msgType": "Cancel",
+      "scope": "Public",
+      "references": "fixture@example.invalid,FIXTURE-EARLIER-3,2024-08-20T09:29:55+02:00",
+      "note": null,
+      "incidents": "FIXTURE-VMA-3",
+      "info": null
+    },
+    {
+      "identifier": "FIXTURE-CAP-4",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-20T09:59:55+02:00",
+      "status": "Test",
+      "msgType": "Alert",
+      "scope": "Public",
+      "references": null,
+      "note": null,
+      "incidents": "FIXTURE-VMA-4",
+      "info": [
+        {
+          "language": "sv-SE",
+          "category": [
+            "Safety"
+          ],
+          "event": "Exempelhändelse",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-08-27T09:59:55+02:00",
+          "senderName": "Fixture",
+          "description": "Syntetiskt exempel 4",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": [
+            {
+              "valueName": "SRChannelId",
+              "value": "fixture-value"
+            }
+          ],
+          "area": [
+            {
+              "areaDesc": "Nykvarns kommun (Stockholms län)",
+              "geocode": [
+                {
+                  "valueName": "Kommun",
+                  "value": "0140"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "language": "en-US",
+          "category": [
+            "Safety"
+          ],
+          "event": "Fixture event",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-08-27T09:59:55+02:00",
+          "senderName": "Fixture",
+          "description": "Synthetic fixture 4",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": [
+            {
+              "valueName": "SRChannelId",
+              "value": "fixture-value"
+            }
+          ],
+          "area": [
+            {
+              "areaDesc": "Nykvarns kommun (Stockholms län)",
+              "geocode": [
+                {
+                  "valueName": "Kommun",
+                  "value": "0140"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "FIXTURE-CAP-5",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-20T08:42:58+02:00",
+      "status": "Test",
+      "msgType": "Cancel",
+      "scope": "Public",
+      "references": "fixture@example.invalid,FIXTURE-EARLIER-5,2024-08-20T08:29:58+02:00",
+      "note": null,
+      "incidents": "FIXTURE-VMA-5",
+      "info": null
+    },
+    {
+      "identifier": "FIXTURE-CAP-6",
+      "sender": "fixture@example.invalid",
+      "sent": "2024-08-27T14:12:36+02:00",
+      "status": "Exercise",
+      "msgType": "Alert",
+      "scope": "Public",
+      "references": null,
+      "note": "Syntetiskt testunderlag",
+      "incidents": "FIXTURE-VMA-6",
+      "info": [
+        {
+          "language": "sv-SE",
+          "category": [
+            "Safety"
+          ],
+          "event": "Exempelhändelse",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2024-09-03T14:12:36+02:00",
+          "senderName": "Fixture",
+          "description": "Syntetiskt exempel 6",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.invalid/",
+          "parameters": null,
+          "area": [
+            {
+              "areaDesc": "Hela landet",
+              "geocode": [
+                {
+                  "valueName": "Sverige",
+                  "value": "00"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
