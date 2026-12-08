@@ -40,6 +40,7 @@ function fixture(fetch, language = 'sv') {
   let timerId = 0;
   const timers = new Map();
   const calls = [];
+  const logs = [];
   const errors = [];
   const devices = [];
   const flow = [];
@@ -62,8 +63,8 @@ function fixture(fetch, language = 'sv') {
     clearTimeout(id) { timers.delete(id); },
   };
   class Component {
-    log() {}
-    error(...args) { errors.push(args); }
+    log(...args) { logs.push(args); }
+    error(...args) { logs.push(args); errors.push(args); }
   }
   const sdk = { App: Component, Device: Component, Driver: Component };
   const axios = {
@@ -147,7 +148,7 @@ function fixture(fetch, language = 'sv') {
     await app.onInit();
   }
   const events = device => flow.filter(event => event.device === device).map(({ id, tokens }) => [id, tokens.incident_id]);
-  return { app, driver, calls, errors, timers, cards, start, add, next, advance, events, flow, now: () => now };
+  return { app, driver, calls, logs, errors, timers, cards, start, add, next, advance, events, flow, now: () => now };
 }
 
 test('six SR-shaped examples reach the real run listeners, with geography, locale and status filters', async () => {
@@ -804,9 +805,15 @@ for (const endpoint of ['production', 'test']) {
     let alerts = [warning, other];
     const fetch = async current => feed(current === endpoint ? alerts : []);
     const f = fixture(fetch);
+    const diagnostics = (run, phase) => run.logs.filter(([label, context]) => {
+      if (!label.startsWith('VMA Flow trigger ')) return false;
+      const log = JSON.parse(context);
+      return log.incident_id === 'retry' && log.phase === phase;
+    });
+    const entry = (event, phase) => [`VMA Flow trigger ${event}`, JSON.stringify({ phase, incident_id: 'retry', endpoint, device: '24' })];
     const newTrigger = f.cards.get(newCard).trigger;
     f.cards.get(newCard).trigger = async function (device, tokens, state) {
-      if (tokens.incident_id === 'retry') throw new Error('Rejected warning');
+      if (tokens.incident_id === 'retry') throw new Error(`Rejected warning: ${tokens.message}`);
       await newTrigger.call(this, device, tokens, state);
     };
     await f.start();
@@ -815,14 +822,15 @@ for (const endpoint of ['production', 'test']) {
     assert.deepEqual(f.events(device), [[newCard, 'acknowledged']]);
     assert.equal(device.caps.message, 'Syntetiskt acknowledged');
     assert.equal(f.errors.length, 1);
+    assert.deepEqual(diagnostics(f, 'warning'), [entry('attempt', 'warning'), entry('error', 'warning')]);
     await f.app.onUninit();
 
     const restarted = fixture(fetch);
     const cancelTrigger = restarted.cards.get(cancelCard).trigger;
     let cancelAttempts = 0;
-    restarted.cards.get(cancelCard).trigger = async function (...args) {
-      if (++cancelAttempts === 1) throw new Error('Rejected Cancel');
-      await cancelTrigger.apply(this, args);
+    restarted.cards.get(cancelCard).trigger = async function (device, tokens, state) {
+      if (++cancelAttempts === 1) throw new Error(`Rejected Cancel: ${tokens.message}`);
+      await cancelTrigger.call(this, device, tokens, state);
     };
     await restarted.start();
     const restored = await restarted.add('24', { testing, store: device.store });
@@ -836,6 +844,12 @@ for (const endpoint of ['production', 'test']) {
     await restarted.advance(60000);
     assert.equal(cancelAttempts, 2);
     assert.deepEqual(restarted.events(restored), [[newCard, 'retry'], [cancelCard, 'retry']]);
+    assert.deepEqual(diagnostics(restarted, 'warning'), [entry('attempt', 'warning'), entry('returned', 'warning')]);
+    assert.deepEqual(diagnostics(restarted, 'cancel'), [
+      entry('attempt', 'cancel'), entry('error', 'cancel'), entry('attempt', 'cancel'), entry('returned', 'cancel'),
+    ]);
+    await restarted.advance(30000);
+    assert.equal(diagnostics(restarted, 'cancel').length, 4);
   });
 }
 

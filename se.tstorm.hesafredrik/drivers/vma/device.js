@@ -142,10 +142,10 @@ class MyDevice extends Device {
       if (!canDeliver()) return;
       const { cancel, key, tokens } = delivery;
       try {
-        if (cancel) await this.driver.triggerVMACancel(this, tokens, {});
-        else await this.driver.triggerVMA(this, tokens, {});
+        if (cancel) await this.driver.triggerVMACancel(this, tokens, {}, endpoint);
+        else await this.driver.triggerVMA(this, tokens, {}, endpoint);
       } catch (error) {
-        this.error('Failed to trigger VMA Flow:', error);
+        // The driver logs the rejection. Leave the delivery queued for retry.
         continue;
       }
 

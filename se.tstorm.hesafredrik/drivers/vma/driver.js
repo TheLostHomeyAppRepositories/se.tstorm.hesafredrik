@@ -29,13 +29,27 @@ class MyDriver extends Driver {
     this._vma_cancel_trigger.registerRunListener(isEnabled);
   }
 
-  async triggerVMA(device, tokens, state) {
+  async triggerVMA(device, tokens, state, endpoint) {
     if (typeof tokens.message !== 'string' || !tokens.message.trim()) return;
-    await this._vma_trigger.trigger(device, tokens, state);
+    await this.triggerWithDiagnostics(this._vma_trigger, 'warning', device, tokens, state, endpoint);
   }
 
-  async triggerVMACancel(device, tokens, state) {
-    await this._vma_cancel_trigger.trigger(device, tokens, state);
+  async triggerVMACancel(device, tokens, state, endpoint) {
+    await this.triggerWithDiagnostics(this._vma_cancel_trigger, 'cancel', device, tokens, state, endpoint);
+  }
+
+  async triggerWithDiagnostics(card, phase, device, tokens, state, endpoint) {
+    const context = JSON.stringify({
+      phase, incident_id: tokens.incident_id, endpoint, device: device.getData().id,
+    });
+    this.log('VMA Flow trigger attempt', context);
+    try {
+      await card.trigger(device, tokens, state);
+    } catch (error) {
+      this.error('VMA Flow trigger error', context);
+      throw error;
+    }
+    this.log('VMA Flow trigger returned', context);
   }
 
   /**
