@@ -95,28 +95,23 @@ class HesaFredrikApp extends Homey.App {
       const alerts = await this.fetchAlerts(endpoint, poll);
       if (!isCurrent() || !alerts) return;
 
-      let issues;
-      bestEffort(() => {
-        issues = new Set();
-      });
-      await Promise.all(targets.map(async ({ device, target }) => {
-        let storeFailed = false;
-        const report = (stage) => bestEffort(() => {
-          if (stage === 'store') storeFailed = true;
-          issues.add(stage);
-        });
+      const results = await Promise.all(targets.map(async ({ device, target }) => {
+        const issues = new Set();
+        const report = (stage) => bestEffort(() => issues.add(stage));
+        let completed = false;
         try {
-          await device.processAlerts(alerts, target, isCurrent, report);
+          completed = await device.processAlerts(alerts, target, isCurrent, report);
         } catch (error) {
-          if (!storeFailed) report('queue');
+          if (!issues.has('store')) report('queue');
         }
+        return { device, completed, issues };
       }));
       bestEffort(() => {
-        if (isCurrent()) this.health.processing(endpoint, issues);
+        if (isCurrent()) this.health.processing(endpoint, results, () => driver.getDevices());
       });
     } catch (error) {
       bestEffort(() => {
-        if (isCurrent()) this.health.processing(endpoint, ['poll']);
+        if (isCurrent()) this.health.pollFailure(endpoint);
       });
     } finally {
       poll.request = null;

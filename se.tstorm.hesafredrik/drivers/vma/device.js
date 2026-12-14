@@ -114,7 +114,7 @@ class MyDevice extends Device {
         const current = this.getPollTarget();
         return current && current.endpoint === target.endpoint && current.revision === target.revision;
       };
-      if (!canDeliver()) return;
+      if (!canDeliver()) return false;
 
       const { endpoint } = target;
       const staged = this.pendingState[endpoint];
@@ -142,9 +142,10 @@ class MyDevice extends Device {
         this.migrationPending = false;
       }
 
-      if (!canDeliver()) return;
+      if (!canDeliver()) return false;
       await this.updateCapabilities(latestDisplay(records), canDeliver, report);
       await this.deliverPending(endpoint, canDeliver, report);
+      return Boolean(canDeliver());
     });
   }
 

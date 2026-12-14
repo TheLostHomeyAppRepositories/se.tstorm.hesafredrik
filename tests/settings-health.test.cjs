@@ -35,12 +35,22 @@ function settingsFixture(language, initiallyHidden = false) {
   const visibilityListeners = new Map();
   const pageListeners = new Map();
   const requests = [];
+  let reloads = 0;
+  let reloadClick;
   let ready = 0;
   let timerId = 0;
   let now = 0;
-  const elements = new Map(['health', 'started', 'status', 'source-fields', 'production', 'test']
-    .map(id => [id, { hidden: id === 'health', textContent: '' }]));
+  const elements = new Map(['health', 'reload', 'started', 'status', 'source-fields', 'production', 'test']
+    .map(id => [id, { hidden: ['health', 'reload'].includes(id), textContent: '' }]));
   const labels = [...html.matchAll(/data-label="([^"]+)"/g)].map(([, label]) => ({ dataset: { label } }));
+  Object.assign(elements.get('reload'), labels.find(label => label.dataset.label === 'reload'), {
+    disabled: false,
+    addEventListener(name, callback) {
+      assert.equal(name, 'click');
+      reloadClick = callback;
+    },
+  });
+  labels[labels.findIndex(label => label.dataset.label === 'reload')] = elements.get('reload');
   const makeFields = () => [...html.matchAll(/data-value="([^"]+)"/g)].map(([, value]) => ({ dataset: { value } }));
   elements.get('source-fields').content = { cloneNode: makeFields };
   for (const id of ['production', 'test']) {
@@ -58,7 +68,10 @@ function settingsFixture(language, initiallyHidden = false) {
     },
     addEventListener: (name, callback) => visibilityListeners.set(name, callback),
   };
-  const window = { addEventListener: (name, callback) => pageListeners.set(name, callback) };
+  const window = {
+    addEventListener: (name, callback) => pageListeners.set(name, callback),
+    location: { reload() { reloads++; } },
+  };
   const homey = {
     ready: () => { ready++; },
     __(key) {
@@ -73,8 +86,9 @@ function settingsFixture(language, initiallyHidden = false) {
     },
   };
   const context = vm.createContext({
-    document, window, homey,
+    document, window, homey, performance: { now: () => now },
     setTimeout(callback, delay) {
+      assert.equal(timers.size, 0);
       timers.set(++timerId, { at: now + delay, callback });
       return timerId;
     },
@@ -83,6 +97,9 @@ function settingsFixture(language, initiallyHidden = false) {
   vm.runInContext(script + '\nonHomeyReady(homey);', context);
   return {
     document, elements, local, timers, labels, requests,
+    clickReload: () => reloadClick(),
+    reloads: () => reloads,
+    elapseWithoutTimers(ms) { now += ms; },
     fields: id => Object.fromEntries(elements.get(id).fields.map(field => [field.dataset.value, field.textContent])),
     hide(hidden) {
       document.hidden = hidden;
@@ -108,6 +125,8 @@ for (const language of ['sv', 'en']) {
     const f = settingsFixture(language);
     assert.equal(f.document.documentElement.lang, language);
     assert.equal(f.elements.get('status').textContent, f.local.loading);
+    assert.equal(f.elements.get('reload').hidden, true);
+    assert.equal(f.elements.get('reload').textContent, f.local.reload);
     const [{ method, route, body, callback }] = f.requests;
     assert.deepEqual({ method, route, body }, { method: 'GET', route: '/health', body: null });
     callback(null, snapshot());
@@ -156,17 +175,16 @@ for (const language of ['sv', 'en']) {
   });
 }
 
-test('settings pause when hidden, discard late responses and never overlap SDK requests', () => {
+test('settings pause when hidden and refresh after a stale request completes within its deadline', () => {
   const f = settingsFixture('en', true);
   assert.equal(f.requests.length, 0);
   f.hide(false);
   assert.equal(f.requests.length, 1);
-  f.advance(10000);
-  assert.equal(f.elements.get('status').textContent, f.local.unavailable);
+  f.advance(5000);
   assert.equal(f.requests.length, 1);
   f.hide(true);
-  f.advance(60000);
-  assert.equal(f.timers.size, 0);
+  f.advance(1000);
+  assert.equal(f.timers.size, 1);
   f.hide(false);
   assert.equal(f.requests.length, 1);
   f.requests[0].callback(null, snapshot());
@@ -189,3 +207,54 @@ test('settings pause when hidden, discard late responses and never overlap SDK r
   f.hide(false);
   assert.equal(f.requests.length, 4);
 });
+
+test('a missing settings reply stops reads across hide and restore and offers one view reload', () => {
+  const f = settingsFixture('sv');
+  f.requests[0].callback(null, snapshot());
+  f.advance(5000);
+  f.advance(9000);
+  f.hide(true);
+  f.page('pagehide');
+  f.advance(60000);
+  f.page('pageshow');
+  f.hide(false);
+  assert.equal(f.elements.get('status').textContent, f.local.timeout);
+  assert.equal(f.elements.get('health').hidden, true);
+  assert.equal(f.elements.get('reload').hidden, false);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.requests.length, 2);
+
+  f.requests[1].callback(null, snapshot());
+  f.hide(true);
+  f.hide(false);
+  f.advance(60000);
+  assert.equal(f.elements.get('health').hidden, true);
+  assert.equal(f.elements.get('status').textContent, f.local.timeout);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.reloads(), 0);
+  f.clickReload();
+  f.clickReload();
+  assert.equal(f.reloads(), 1);
+  assert.equal(f.requests.length, 2);
+
+  const reloaded = settingsFixture('sv');
+  reloaded.requests[0].callback(null, snapshot());
+  assert.equal(reloaded.elements.get('health').hidden, false);
+  assert.equal(reloaded.elements.get('reload').hidden, true);
+});
+
+for (const wake of ['callback', 'pageshow']) {
+  test(`settings enforce the deadline when ${wake} runs before a delayed timeout timer`, () => {
+    const f = settingsFixture('en');
+    if (wake === 'pageshow') f.page('pagehide');
+    f.elapseWithoutTimers(10000);
+    if (wake === 'pageshow') f.page('pageshow');
+    else f.requests[0].callback(null, snapshot());
+    assert.equal(f.elements.get('status').textContent, f.local.timeout);
+    assert.equal(f.elements.get('reload').hidden, false);
+    assert.equal(f.elements.get('health').hidden, true);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.requests.length, 1);
+  });
+}

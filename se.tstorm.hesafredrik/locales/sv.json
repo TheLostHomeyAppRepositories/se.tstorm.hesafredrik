@@ -28,7 +28,7 @@
     "counts": "Mottagna / normaliserade meddelanden",
     "fetch": "Hämtningsfel",
     "retry": "Nästa försök",
-    "processing": "Fel vid senaste bearbetning",
+    "processing": "Bearbetningsfel",
     "empty": "Ett tomt svar avslutar inget aktivt VMA.",
     "unknown": "—",
     "none": "Inga",
@@ -44,6 +44,8 @@
     "capability": "Uppdatering av enhetsstatus",
     "trigger": "Anrop till Flow-trigger",
     "loading": "Hämtar status…",
-    "unavailable": "Pollningsstatus är inte tillgänglig."
+    "unavailable": "Pollningsstatus är inte tillgänglig.",
+    "timeout": "Statusförfrågan tog för lång tid. Ladda om vyn för att försöka igen.",
+    "reload": "Ladda om statusvyn"
   }
 }

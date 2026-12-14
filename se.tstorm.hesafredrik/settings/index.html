@@ -12,6 +12,7 @@
     dl div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .75rem; padding-block: .3rem; }
     dt { font-weight: 600; }
     dd { margin: 0; overflow-wrap: anywhere; }
+    #reload[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -20,6 +21,7 @@
   </header>
   <main>
     <p id="status" role="status"></p>
+    <button id="reload" type="button" class="homey-button-primary-full" data-label="reload" hidden></button>
     <div id="health" hidden>
       <dl><div><dt data-label="started"></dt><dd id="started"></dd></div></dl>
       <section id="production" aria-labelledby="production-title">
@@ -54,6 +56,7 @@
       });
       const numberFormat = new Intl.NumberFormat(language);
       const status = document.getElementById('status');
+      const reload = document.getElementById('reload');
       const health = document.getElementById('health');
       const template = document.getElementById('source-fields');
       const endpoints = ['production', 'test'];
@@ -103,9 +106,9 @@
         for (const field of fields) field.textContent = values[field.dataset.value];
       }
 
-      function unavailable() {
+      function unavailable(message = 'unavailable') {
         health.hidden = true;
-        status.textContent = t('unavailable');
+        status.textContent = t(message);
       }
 
       function render(snapshot) {
@@ -116,28 +119,38 @@
       }
 
       let refreshTimer;
-      let responseTimer;
-      let pending = false;
-      let generation = 0;
+      let pending;
+      let timedOut = false;
       let pageHidden = false;
       const visible = () => !document.hidden && !pageHidden;
+      const responseTimeout = 10000;
+
+      function expireRequest(request) {
+        if (pending !== request) return;
+        clearTimeout(request.timer);
+        pending = null;
+        // The settings SDK has no cancellation handle. Stop reads for this view.
+        timedOut = true;
+        unavailable('timeout');
+        reload.hidden = false;
+      }
 
       function refresh() {
-        if (!visible() || pending) return;
-        pending = true;
-        const requestGeneration = generation;
-        let completed = false;
-        responseTimer = setTimeout(() => {
-          if (visible() && requestGeneration === generation) unavailable();
-        }, 10000);
+        if (!visible() || pending || timedOut) return;
+        const request = { deadline: performance.now() + responseTimeout, stale: false };
+        pending = request;
+        request.timer = setTimeout(() => expireRequest(request), responseTimeout);
 
         function complete(error, snapshot) {
-          if (completed) return;
-          completed = true;
-          pending = false;
-          clearTimeout(responseTimer);
+          if (pending !== request) return;
+          if (performance.now() >= request.deadline) {
+            expireRequest(request);
+            return;
+          }
+          clearTimeout(request.timer);
+          pending = null;
           if (!visible()) return;
-          if (requestGeneration !== generation) {
+          if (request.stale) {
             refresh();
             return;
           }
@@ -159,17 +172,22 @@
 
       function visibilityChanged() {
         clearTimeout(refreshTimer);
+        if (timedOut) return;
         if (!visible()) {
-          generation += 1;
-          clearTimeout(responseTimer);
+          if (pending) pending.stale = true;
         } else if (pending) {
-          // Let the outstanding SDK call finish before asking for a current snapshot.
-          unavailable();
+          if (performance.now() >= pending.deadline) expireRequest(pending);
+          else unavailable();
         } else {
           refresh();
         }
       }
 
+      reload.addEventListener('click', () => {
+        if (!timedOut || reload.disabled) return;
+        reload.disabled = true;
+        window.location.reload();
+      });
       document.addEventListener('visibilitychange', visibilityChanged);
       window.addEventListener('pagehide', () => {
         pageHidden = true;

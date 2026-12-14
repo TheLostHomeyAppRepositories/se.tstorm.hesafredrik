@@ -149,7 +149,7 @@ function fixture(fetch, language = 'sv', jitter = 0) {
     await app.onInit();
   }
   const events = device => flow.filter(event => event.device === device).map(({ id, tokens }) => [id, tokens.incident_id]);
-  return { app, driver, calls, logs, errors, timers, cards, start, add, next, advance, events, flow, now: () => now };
+  return { app, driver, devices, calls, logs, errors, timers, cards, start, add, next, advance, events, flow, now: () => now };
 }
 
 test('six SR-shaped examples reach the real run listeners, with geography, locale and status filters', async () => {
@@ -1252,6 +1252,63 @@ test('processing errors are independent of fetch health and recover after queue,
   }
 });
 
+for (const scenario of ['all skipped', 'same issue on two devices', 'lost device']) {
+  test(`processing health recovers only after relevant work completes (${scenario})`, async () => {
+    const warning = message('retry');
+    const pendingFetch = deferred();
+    let productionReads = 0;
+    const f = fixture(async endpoint => {
+      if (endpoint === 'test') return feed([]);
+      return ++productionReads === 2 ? pendingFetch.promise : feed([warning]);
+    });
+    await f.start();
+    const selected = await f.add('00');
+    const other = scenario === 'all skipped' ? null : await f.add('00');
+    const card = f.cards.get(newCard);
+    const trigger = card.trigger;
+    const attempts = [];
+    card.trigger = async function (device, ...args) {
+      attempts.push(device);
+      if (productionReads === 1) throw new Error('Rejected trigger');
+      return trigger.call(this, device, ...args);
+    };
+    const processingErrors = async () => (await readHealth(f)).sources.production.processingErrors;
+    const recoveries = () => f.logs.filter(([line]) => line === 'VMA production processing recovered').length;
+    await f.advance(2000);
+    assert.deepEqual(await processingErrors(), ['trigger']);
+    assert.equal(attempts.filter(device => device === selected).length, 1);
+    assert.equal(selected.store.vma_poll_state.deliveries.production.length, 1);
+
+    const pendingPoll = f.next();
+    assert.equal(productionReads, 2);
+    if (scenario === 'lost device') {
+      await selected.onDeleted();
+      f.devices.splice(f.devices.indexOf(selected), 1);
+    } else {
+      await selected.switchOnOff(false);
+      await selected.switchOnOff(true);
+    }
+    pendingFetch.resolve(feed([warning]));
+    await pendingPoll;
+    assert.equal(attempts.filter(device => device === selected).length, 1);
+    assert.deepEqual(f.events(selected), []);
+    assert.equal(selected.store.vma_poll_state.deliveries.production.length, 1);
+    if (other) assert.deepEqual(f.events(other), [[newCard, 'retry']]);
+
+    if (scenario !== 'lost device') {
+      assert.deepEqual(await processingErrors(), ['trigger']);
+      assert.equal(recoveries(), 0);
+      await f.advance(100);
+      assert.equal(productionReads, 3);
+      assert.equal(attempts.filter(device => device === selected).length, 2);
+      assert.deepEqual(f.events(selected), [[newCard, 'retry']]);
+      assert.deepEqual(selected.store.vma_poll_state.deliveries.production, []);
+    }
+    assert.deepEqual(await processingErrors(), []);
+    assert.equal(recoveries(), 1);
+  });
+}
+
 test('throwing diagnostics preserve exact poll schedule, writes, queues, capabilities, and notification attempts', async () => {
   async function replay(breakDiagnostics) {
     const warning = message('one');
@@ -1275,7 +1332,7 @@ test('throwing diagnostics preserve exact poll schedule, writes, queues, capabil
     }
     await f.start();
     if (breakDiagnostics) {
-      for (const method of ['activity', 'success', 'failure', 'processing', 'snapshot']) {
+      for (const method of ['activity', 'success', 'failure', 'processing', 'pollFailure', 'snapshot']) {
         f.app.health[method] = fail;
       }
       await assert.rejects(() => readHealth(f), /simulated diagnostics failure/);

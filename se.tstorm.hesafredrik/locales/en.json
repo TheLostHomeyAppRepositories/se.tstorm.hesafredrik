@@ -28,7 +28,7 @@
     "counts": "Messages received / normalized",
     "fetch": "Fetch error",
     "retry": "Next retry",
-    "processing": "Errors during last processing",
+    "processing": "Processing errors",
     "empty": "An empty response does not clear an active warning.",
     "unknown": "—",
     "none": "None",
@@ -44,6 +44,8 @@
     "capability": "Device capability update",
     "trigger": "Flow trigger request",
     "loading": "Loading status…",
-    "unavailable": "Polling status is unavailable."
+    "unavailable": "Polling status is unavailable.",
+    "timeout": "The status request timed out. Reload this view to try again.",
+    "reload": "Reload status view"
   }
 }

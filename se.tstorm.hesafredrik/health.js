@@ -18,7 +18,12 @@ class Health {
     this.startedAt = startedAt;
     this.logger = logger;
     this.sources = new Map(endpoints.map((endpoint) => [endpoint, {
-      active: null, successes: [], fetchError: null, processingErrors: [],
+      active: null,
+      successes: [],
+      fetchError: null,
+      processingErrors: [],
+      deviceIssues: new Map(),
+      pollFailed: false,
     }]));
   }
 
@@ -48,8 +53,42 @@ class Health {
     }
   }
 
-  processing(endpoint, issues) {
+  processing(endpoint, results, getDevices) {
     const source = this.sources.get(endpoint);
+    for (const { device, completed, issues } of results) {
+      // Skipped or interrupted targets leave their previous errors unresolved.
+      if (completed) source.deviceIssues.delete(device);
+      if (issues.size) {
+        const previous = source.deviceIssues.get(device) || [];
+        source.deviceIssues.set(device, new Set([...previous, ...issues]));
+      }
+    }
+
+    if (results.some(({ completed, issues }) => completed && !issues.size)) {
+      source.pollFailed = false;
+      if (source.deviceIssues.size) {
+        bestEffort(() => {
+          const devices = new Set(getDevices());
+          for (const device of source.deviceIssues.keys()) {
+            if (!devices.has(device)) source.deviceIssues.delete(device);
+          }
+        });
+      }
+    }
+    this.updateProcessingErrors(endpoint);
+  }
+
+  pollFailure(endpoint) {
+    this.sources.get(endpoint).pollFailed = true;
+    this.updateProcessingErrors(endpoint);
+  }
+
+  updateProcessingErrors(endpoint) {
+    const source = this.sources.get(endpoint);
+    const issues = new Set(source.pollFailed ? ['poll'] : []);
+    for (const deviceIssues of source.deviceIssues.values()) {
+      for (const issue of deviceIssues) issues.add(issue);
+    }
     const errors = [...issues].sort();
     if (errors.join() === source.processingErrors.join()) return;
     source.processingErrors = errors;
