@@ -15,5 +15,37 @@
       "error_loading": "Error loading areas:",
       "homey_not_available": "Homey object not available"
     }
+  },
+  "health": {
+    "language": "en",
+    "title": "Polling status",
+    "started": "App started",
+    "production": "Production",
+    "test": "Test",
+    "polling": "Polling",
+    "latest": "Last successful read",
+    "previous": "Previous successful read",
+    "counts": "Messages received / normalized",
+    "fetch": "Fetch error",
+    "retry": "Next retry",
+    "processing": "Processing errors",
+    "empty": "An empty response does not clear an active warning.",
+    "unknown": "—",
+    "none": "None",
+    "waiting": "Waiting for first successful read since restart",
+    "inactive": "Inactive · no eligible device",
+    "stale": "Stale · last success at least 90 seconds ago",
+    "recent": "Recent successful read",
+    "malformed": "Malformed response",
+    "network": "Network error or timeout",
+    "poll": "Poll setup",
+    "queue": "Device processing or queue",
+    "store": "Device storage",
+    "capability": "Device capability update",
+    "trigger": "Flow trigger request",
+    "loading": "Loading status…",
+    "unavailable": "Polling status is unavailable.",
+    "timeout": "The status request timed out. Reload this view to try again.",
+    "reload": "Reload status view"
   }
 }

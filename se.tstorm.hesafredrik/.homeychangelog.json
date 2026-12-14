@@ -19,5 +19,9 @@
   },
   "2.1.0": {
     "en": "Added incident ID token to flow cards for tracking and correlating VMA alerts"
+  },
+  "2.1.1": {
+    "en": "Switches VMA alerts to polling, fixes cancellation handling, and prevents duplicate warning Flow triggers.",
+    "sv": "Hämtar VMA regelbundet, rättar hanteringen av återkallade varningar och förhindrar att varningsflöden startas flera gånger för samma varning."
   }
 }
