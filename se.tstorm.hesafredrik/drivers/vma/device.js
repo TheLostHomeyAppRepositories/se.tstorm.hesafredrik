@@ -2,6 +2,7 @@
 
 const { Device } = require('homey');
 const { normalizeAlerts, applyAlert, latestDisplay } = require('./alerts');
+const { bestEffort } = require('../../health');
 
 const STORE_KEY = 'vma_poll_state';
 
@@ -77,10 +78,20 @@ class MyDevice extends Device {
       this.onoff = value;
       this.revision += 1;
       if (value) this.homey.app.requestPoll(endpointFor(this.getSettings()), 100);
+      bestEffort(() => {
+        const currentEndpoint = endpointFor(this.getSettings());
+        const eligible = this.pollReady && value && !this.switchingMode
+          && (!this.expectedEndpoint || this.expectedEndpoint === currentEndpoint);
+        this.homey.app.observeDeviceAvailability(this, eligible ? currentEndpoint : null);
+      });
     });
     await this.setCapabilityValue('onoff', this.onoff);
     await this.updateCapabilities(latestDisplay(this.records[endpoint]));
     this.pollReady = true;
+    bestEffort(() => {
+      const target = this.getPollTarget();
+      this.homey.app.observeDeviceAvailability(this, target && target.endpoint);
+    });
   }
 
   getPollTarget() {
@@ -96,7 +107,7 @@ class MyDevice extends Device {
     return pending;
   }
 
-  processAlerts(alerts, target, appIsRunning) {
+  processAlerts(alerts, target, appIsRunning, report) {
     return this.enqueue(async () => {
       const canDeliver = () => {
         if (!appIsRunning()) return false;
@@ -124,7 +135,7 @@ class MyDevice extends Device {
         // A later poll may omit these alerts. Keep this endpoint's state until the write succeeds.
         this.pendingState[endpoint] = { records, deliveries };
         // Store incident state and queued deliveries in one write.
-        await this.saveState(nextRecords, nextDeliveries);
+        await this.saveState(nextRecords, nextDeliveries, report);
         delete this.pendingState[endpoint];
         this.records = nextRecords;
         this.deliveries = nextDeliveries;
@@ -132,12 +143,12 @@ class MyDevice extends Device {
       }
 
       if (!canDeliver()) return;
-      await this.updateCapabilities(latestDisplay(records), canDeliver);
-      await this.deliverPending(endpoint, canDeliver);
+      await this.updateCapabilities(latestDisplay(records), canDeliver, report);
+      await this.deliverPending(endpoint, canDeliver, report);
     });
   }
 
-  async deliverPending(endpoint, canDeliver) {
+  async deliverPending(endpoint, canDeliver, report) {
     for (const delivery of this.deliveries[endpoint]) {
       if (!canDeliver()) return;
       const { cancel, key, tokens } = delivery;
@@ -145,7 +156,8 @@ class MyDevice extends Device {
         if (cancel) await this.driver.triggerVMACancel(this, tokens, {}, endpoint);
         else await this.driver.triggerVMA(this, tokens, {}, endpoint);
       } catch (error) {
-        // The driver logs the rejection. Leave the delivery queued for retry.
+        // Leave the delivery queued for retry.
+        bestEffort(() => report('trigger'));
         continue;
       }
 
@@ -154,7 +166,7 @@ class MyDevice extends Device {
       if (!cancel) this.acknowledgedWarnings[endpoint].add(key);
       this.deliveries[endpoint] = this.deliveries[endpoint].filter((item) => item !== delivery);
       this.deliveryDirty = true;
-      await this.saveState(this.records, this.deliveries);
+      await this.saveState(this.records, this.deliveries, report);
     }
   }
 
@@ -164,16 +176,21 @@ class MyDevice extends Device {
     return alerts.map((alert) => applyAlert(records, alert, deviceCode, language)).filter(Boolean);
   }
 
-  async saveState({ production, test }, deliveries) {
-    await this.setStoreValue(STORE_KEY, {
-      production: [...production],
-      test: [...test],
-      deliveries,
-      acknowledgedWarnings: {
-        production: [...this.acknowledgedWarnings.production],
-        test: [...this.acknowledgedWarnings.test],
-      },
-    });
+  async saveState({ production, test }, deliveries, report) {
+    try {
+      await this.setStoreValue(STORE_KEY, {
+        production: [...production],
+        test: [...test],
+        deliveries,
+        acknowledgedWarnings: {
+          production: [...this.acknowledgedWarnings.production],
+          test: [...this.acknowledgedWarnings.test],
+        },
+      });
+    } catch (error) {
+      if (report) bestEffort(() => report('store'));
+      throw error;
+    }
     this.deliveryDirty = false;
   }
 
@@ -187,11 +204,11 @@ class MyDevice extends Device {
       await this.saveState(this.records, this.deliveries);
     } catch (error) {
       this.migrationPending = true;
-      this.error('Failed to migrate stored VMA alerts:', error);
+      bestEffort(() => this.error('Failed to migrate stored VMA alerts:', error));
     }
   }
 
-  async updateCapabilities(display, canDeliver = () => true) {
+  async updateCapabilities(display, canDeliver = () => true, report) {
     const values = { message: display ? display.message : null, alarm_generic: Boolean(display) };
     for (const [capability, value] of Object.entries(values)) {
       if (!canDeliver()) return;
@@ -199,7 +216,10 @@ class MyDevice extends Device {
       try {
         await this.setCapabilityValue(capability, value);
       } catch (error) {
-        this.error(`Failed to update VMA capability ${capability}:`, error);
+        bestEffort(() => {
+          if (report) report('capability');
+          else this.error(`Failed to update VMA capability ${capability}:`, error);
+        });
       }
     }
   }
@@ -220,10 +240,15 @@ class MyDevice extends Device {
     if (modeChange !== this.modeChange) return;
     this.switchingMode = false;
     this.homey.app.requestPoll(this.expectedEndpoint, 100);
+    bestEffort(() => {
+      const enabled = this.pollReady && this.onoff && this.getCapabilityValue('onoff');
+      this.homey.app.observeDeviceAvailability(this, enabled ? this.expectedEndpoint : null);
+    });
   }
 
   async onDeleted() {
     this.pollReady = false;
+    bestEffort(() => this.homey.app.observeDeviceAvailability(this, null));
   }
 
 }

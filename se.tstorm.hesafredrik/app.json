@@ -8,6 +8,13 @@
   "platforms": [
     "local"
   ],
+  "api": {
+    "getHealth": {
+      "method": "GET",
+      "path": "/health",
+      "public": false
+    }
+  },
   "name": {
     "en": "Hesa Fredrik",
     "sv": "Hesa Fredrik"

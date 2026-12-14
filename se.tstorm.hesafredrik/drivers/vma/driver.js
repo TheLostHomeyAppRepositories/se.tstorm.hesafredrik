@@ -4,6 +4,7 @@
 
 const { Driver } = require('homey');
 const { AreaCodes } = require('./areacodes');
+const { bestEffort } = require('../../health');
 
 class MyDriver extends Driver {
 
@@ -11,7 +12,7 @@ class MyDriver extends Driver {
    * onInit is called when the driver is initialized.
    */
   async onInit() {
-    this.log('VMA driver has been initialized');
+    bestEffort(() => this.log('VMA driver has been initialized'));
     this.pairingCounty = null;
 
     this._vma_trigger = this.homey.flow.getDeviceTriggerCard('vma_trigger');
@@ -21,7 +22,7 @@ class MyDriver extends Driver {
       try {
         return !device || Boolean(await device.getCapabilityValue('onoff'));
       } catch (error) {
-        this.error('Failed to check whether the VMA device is enabled:', error);
+        bestEffort(() => this.error('Failed to check whether the VMA device is enabled:', error));
         return false;
       }
     };
@@ -39,17 +40,17 @@ class MyDriver extends Driver {
   }
 
   async triggerWithDiagnostics(card, phase, device, tokens, state, endpoint) {
-    const context = JSON.stringify({
-      phase, incident_id: tokens.incident_id, endpoint, device: device.getData().id,
+    let context;
+    bestEffort(() => {
+      context = JSON.stringify({
+        phase, incident_id: tokens.incident_id, endpoint, device: device.getData().id,
+      });
+      this.log('VMA Flow trigger attempt', context);
     });
-    this.log('VMA Flow trigger attempt', context);
-    try {
-      await card.trigger(device, tokens, state);
-    } catch (error) {
-      this.error('VMA Flow trigger error', context);
-      throw error;
-    }
-    this.log('VMA Flow trigger returned', context);
+    await card.trigger(device, tokens, state);
+    bestEffort(() => {
+      if (context) this.log('VMA Flow trigger returned', context);
+    });
   }
 
   /**

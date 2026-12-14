@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const examples = require('./fixtures/sr-v3-examples.json');
 const flowCards = require('../se.tstorm.hesafredrik/drivers/vma/driver.flow.compose.json').triggers;
+const { getHealth } = require('../se.tstorm.hesafredrik/api');
 
 const source = path.join(__dirname, '../se.tstorm.hesafredrik');
 const [translated, local, closed, technical, closedTechnical, exercise] = examples.alerts;
@@ -35,7 +36,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture(fetch, language = 'sv') {
+function fixture(fetch, language = 'sv', jitter = 0) {
   let now = Date.parse('2026-01-01T00:00:00Z');
   let timerId = 0;
   const timers = new Map();
@@ -91,7 +92,7 @@ function fixture(fetch, language = 'sv') {
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
       module,
       Date: { now: () => now, parse: Date.parse },
-      Math: Object.assign(Object.create(Math), { random: () => 0 }),
+      Math: Object.assign(Object.create(Math), { random: () => jitter }),
       require: name => ({ homey: sdk, axios }[name] || requireLocal(name)),
     }, { filename });
     return new module.exports();
@@ -696,7 +697,7 @@ for (const endpoint of ['production', 'test']) {
     await f.advance(30000);
     assert.deepEqual(f.events(device), expected);
     assert.deepEqual(f.events(unaffected), expected);
-    assert.equal(f.errors.length, 2);
+    assert.deepEqual(f.errors, [[`VMA ${endpoint} processing failed: store`]]);
   });
 }
 
@@ -822,7 +823,8 @@ for (const endpoint of ['production', 'test']) {
     assert.deepEqual(f.events(device), [[newCard, 'acknowledged']]);
     assert.equal(device.caps.message, 'Syntetiskt acknowledged');
     assert.equal(f.errors.length, 1);
-    assert.deepEqual(diagnostics(f, 'warning'), [entry('attempt', 'warning'), entry('error', 'warning')]);
+    assert.deepEqual(f.errors, [[`VMA ${endpoint} processing failed: trigger`]]);
+    assert.deepEqual(diagnostics(f, 'warning'), [entry('attempt', 'warning')]);
     await f.app.onUninit();
 
     const restarted = fixture(fetch);
@@ -846,10 +848,10 @@ for (const endpoint of ['production', 'test']) {
     assert.deepEqual(restarted.events(restored), [[newCard, 'retry'], [cancelCard, 'retry']]);
     assert.deepEqual(diagnostics(restarted, 'warning'), [entry('attempt', 'warning'), entry('returned', 'warning')]);
     assert.deepEqual(diagnostics(restarted, 'cancel'), [
-      entry('attempt', 'cancel'), entry('error', 'cancel'), entry('attempt', 'cancel'), entry('returned', 'cancel'),
+      entry('attempt', 'cancel'), entry('attempt', 'cancel'), entry('returned', 'cancel'),
     ]);
     await restarted.advance(30000);
-    assert.equal(diagnostics(restarted, 'cancel').length, 4);
+    assert.equal(diagnostics(restarted, 'cancel').length, 3);
   });
 }
 
@@ -1046,3 +1048,306 @@ for (const msgType of ['Update', 'Cancel']) {
     assert.deepEqual(restarted.calls.map(({ endpoint }) => endpoint), ['test', 'production', 'production']);
   });
 }
+
+const readHealth = async f => copy(await getHealth({ homey: f.app.homey }));
+
+test('the protected read-only route returns two empty successes without polling, storing, or delivering', async () => {
+  const route = { getHealth: { method: 'GET', path: '/health', public: false } };
+  for (const file of ['app.json', '.homeycompose/app.json']) {
+    const manifest = require(path.join(source, file));
+    assert.deepEqual(manifest.api, route);
+    assert.deepEqual(manifest.platforms, ['local']);
+    assert.equal(manifest.id, 'se.tstorm.hesafredrik');
+    assert.equal(manifest.version, '2.1.1');
+    assert.equal(manifest.sdk, 3);
+    assert.equal(manifest.compatibility, '>=5.0.0');
+  }
+  const f = fixture(async () => feed([]));
+  await f.start();
+  const startedAt = f.now();
+  const before = await readHealth(f);
+  assert.equal(before.startedAt, startedAt);
+  assert.equal(before.sources.production.active, null);
+  const device = await f.add('00');
+  let writes = 0;
+  device.setStoreValue = async () => { writes++; };
+  await f.advance(32000);
+  const expected = {
+    active: true,
+    stale: false,
+    successes: [
+      { at: startedAt + 32000, rawCount: 0, normalizedCount: 0 },
+      { at: startedAt + 2000, rawCount: 0, normalizedCount: 0 },
+    ],
+    fetchError: null,
+    nextRetryAt: null,
+    processingErrors: [],
+  };
+  const initialTimers = [...f.timers];
+  const initialLogs = copy(f.logs);
+  device.getPollTarget = () => assert.fail('API read accessed the device');
+  const snapshot = await getHealth({ homey: f.app.homey });
+  snapshot.sources.production.successes[0].rawCount = 99;
+  snapshot.sources.production.processingErrors.push('test');
+  assert.deepEqual((await readHealth(f)).sources.production, expected);
+  assert.equal((await readHealth(f)).sources.test.active, false);
+  assert.deepEqual([...f.timers], initialTimers);
+  assert.deepEqual(f.logs, initialLogs);
+  assert.equal(f.calls.length, 2);
+  assert.equal(writes, 0);
+  assert.deepEqual(f.flow, []);
+  assert.equal(device.caps.alarm_generic, false);
+  assert.equal(f.logs.filter(([line]) => line === 'VMA production first successful poll').length, 1);
+});
+
+test('poll health distinguishes stalled, inactive and restarted sources and keeps two successes per source', async () => {
+  const stalled = deferred();
+  let reads = 0;
+  const f = fixture(async endpoint => {
+    if (endpoint === 'test') return feed([technical, null]);
+    return ++reads === 1 ? feed([translated, technical]) : stalled.promise;
+  });
+  await f.start();
+  const production = await f.add('00');
+  await f.add('00', { testing: true });
+  await f.advance(2000);
+  const first = f.now();
+  const inFlight = f.next();
+  await f.advance(59999);
+  assert.equal((await readHealth(f)).sources.production.stale, false);
+  await f.advance(1);
+  let snapshot = await readHealth(f);
+  assert.equal(snapshot.sources.production.stale, true);
+  assert.deepEqual(snapshot.sources.production.successes, [{ at: first, rawCount: 2, normalizedCount: 1 }]);
+  assert.deepEqual(snapshot.sources.test.successes, [
+    { at: first + 90000, rawCount: 2, normalizedCount: 1 },
+    { at: first + 60000, rawCount: 2, normalizedCount: 1 },
+  ]);
+  assert.equal(snapshot.sources.test.stale, false);
+  await production.switchOnOff(false);
+  snapshot = await readHealth(f);
+  assert.equal(snapshot.sources.production.active, false);
+  assert.equal(snapshot.sources.production.stale, false);
+  assert.equal(snapshot.sources.test.active, true);
+  await f.app.onUninit();
+  await assert.rejects(() => readHealth(f), /unavailable/);
+  stalled.resolve(feed([]));
+  await inFlight;
+  assert.equal(f.timers.size, 0);
+
+  const restarted = fixture(async () => feed([]));
+  await restarted.start();
+  const restored = await restarted.add('00', { store: production.store });
+  assert.equal(restored.caps.alarm_generic, true);
+  assert.equal((await readHealth(restarted)).sources.production.active, false);
+  await restored.switchOnOff(true);
+  snapshot = await readHealth(restarted);
+  assert.equal(snapshot.sources.production.active, true);
+  assert.deepEqual(snapshot.sources.production.successes, []);
+  assert.equal(snapshot.sources.production.stale, false);
+  await restarted.advance(100);
+  await restarted.advance(30000);
+  assert.equal(restored.caps.alarm_generic, true);
+  assert.deepEqual(restarted.events(restored), []);
+  assert.deepEqual((await readHealth(restarted)).sources.production.successes.map(x => x.rawCount), [0, 0]);
+});
+
+test('poll health tracks timeout, malformed input, HTTP 429 and recovery without repeating errors', async () => {
+  let reads = 0;
+  const f = fixture(async endpoint => {
+    if (endpoint === 'test') return feed([]);
+    reads++;
+    if (reads <= 2) throw new Error('simulated timeout details');
+    if (reads === 3) return { data: { alerts: 'invalid' } };
+    if (reads === 4) throw Object.assign(new Error('simulated throttle details'), {
+      response: { status: 429, headers: { 'retry-after': '240' } },
+    });
+    return feed([null]);
+  });
+  await f.start();
+  const production = await f.add('00');
+  await f.add('00', { testing: true });
+
+  const assertFailure = async (kind, status, wait) => {
+    const health = (await readHealth(f)).sources.production;
+    assert.deepEqual(health.fetchError, { kind, status });
+    assert.equal(health.nextRetryAt, f.now() + wait);
+    assert.deepEqual(health.successes, []);
+    assert.deepEqual(health.processingErrors, []);
+  };
+  await f.advance(2000);
+  await assertFailure('network', null, 30000);
+  await f.advance(30000);
+  await assertFailure('network', null, 60000);
+  assert.deepEqual(f.errors, [['VMA production fetch failed: network']]);
+  await f.advance(60000);
+  await assertFailure('malformed', null, 120000);
+  await f.advance(120000);
+  await assertFailure('http', 429, 240000);
+  const deadline = f.now() + 240000;
+  await production.switchOnOff(false);
+  assert.equal((await readHealth(f)).sources.production.nextRetryAt, null);
+  await production.switchOnOff(true);
+  assert.equal((await readHealth(f)).sources.production.nextRetryAt, deadline);
+  await f.advance(239999);
+  assert.equal(reads, 4);
+  assert.equal((await readHealth(f)).sources.test.fetchError, null);
+  await f.advance(1);
+  assert.equal(reads, 5);
+  const { production: health, test: testHealth } = (await readHealth(f)).sources;
+  assert.deepEqual(health.successes, [{ at: deadline, rawCount: 1, normalizedCount: 0 }]);
+  assert.equal(health.fetchError, null);
+  assert.equal(health.nextRetryAt, null);
+  assert.equal(testHealth.successes.length, 2);
+  assert.deepEqual(f.errors, [
+    ['VMA production fetch failed: network'],
+    ['VMA production fetch failed: malformed'],
+    ['VMA production fetch failed: http 429'],
+  ]);
+  assert.equal(f.logs.filter(([line]) => line === 'VMA production fetch recovered').length, 1);
+});
+
+test('processing errors are independent of fetch health and recover after queue, store, capability and trigger failures', async () => {
+  const f = fixture(async endpoint => feed(endpoint === 'production' ? [translated] : []));
+  await f.start();
+  const queue = await f.add('00');
+  const store = await f.add('00');
+  const capability = await f.add('00');
+  const trigger = await f.add('00');
+  const unaffected = await f.add('00', { testing: true });
+  const enqueue = queue.enqueue;
+  const save = store.setStoreValue;
+  const setCapability = capability.setCapabilityValue;
+  const card = f.cards.get(newCard);
+  const run = card.trigger;
+  queue.enqueue = async () => { throw new Error('simulated queue error'); };
+  store.setStoreValue = async () => { throw new Error('simulated store error'); };
+  capability.setCapabilityValue = async () => { throw new Error('simulated capability error'); };
+  card.trigger = async function (device, ...args) {
+    if (device === trigger) throw new Error('simulated trigger error');
+    return run.call(this, device, ...args);
+  };
+  await f.advance(32000);
+  const snapshot = await readHealth(f);
+  assert.equal(snapshot.sources.production.fetchError, null);
+  assert.equal(snapshot.sources.production.successes.length, 2);
+  assert.deepEqual(snapshot.sources.production.processingErrors, ['capability', 'queue', 'store', 'trigger']);
+  assert.deepEqual(snapshot.sources.test.processingErrors, []);
+  assert.deepEqual(f.errors, [['VMA production processing failed: capability, queue, store, trigger']]);
+  assert.deepEqual(f.events(capability), [[newCard, translated.incidents]]);
+  assert.deepEqual(f.events(trigger), []);
+  assert.equal(trigger.store.vma_poll_state.deliveries.production.length, 1);
+  assert.deepEqual(f.events(unaffected), []);
+  queue.enqueue = enqueue;
+  store.setStoreValue = save;
+  capability.setCapabilityValue = setCapability;
+  card.trigger = run;
+  await f.advance(30000);
+  assert.deepEqual((await readHealth(f)).sources.production.processingErrors, []);
+  assert.equal(f.logs.filter(([line]) => line === 'VMA production processing recovered').length, 1);
+  for (const device of [queue, store, capability, trigger]) {
+    assert.deepEqual(f.events(device), [[newCard, translated.incidents]]);
+    assert.equal(device.caps.alarm_generic, true);
+    assert.deepEqual(device.store.vma_poll_state.deliveries.production, []);
+  }
+});
+
+test('throwing diagnostics preserve exact poll schedule, writes, queues, capabilities, and notification attempts', async () => {
+  async function replay(breakDiagnostics) {
+    const warning = message('one');
+    const cancel = message('clear', { minute: 2, msgType: 'Cancel', incident: 'one', info: null });
+    let requests = 0;
+    const f = fixture(async endpoint => {
+      if (endpoint === 'test') return feed([technical]);
+      requests++;
+      if (requests === 1) throw Object.assign(new Error('throttled'), {
+        response: { status: 429, headers: { 'retry-after': '45' } },
+      });
+      return feed(requests < 5 ? [warning] : [cancel]);
+    });
+    const trace = [];
+    const fail = () => { throw new Error('simulated diagnostics failure'); };
+    if (breakDiagnostics) {
+      f.app.log = fail;
+      f.app.error = fail;
+      f.driver.log = fail;
+      f.driver.error = fail;
+    }
+    await f.start();
+    if (breakDiagnostics) {
+      for (const method of ['activity', 'success', 'failure', 'processing', 'snapshot']) {
+        f.app.health[method] = fail;
+      }
+      await assert.rejects(() => readHealth(f), /simulated diagnostics failure/);
+    }
+    const device = await f.add('00');
+    await f.add('00', { testing: true });
+    const save = device.setStoreValue;
+    let writes = 0;
+    device.setStoreValue = async (key, value) => {
+      trace.push(['store', f.now(), key, copy(value)]);
+      if (++writes === 1) throw new Error('simulated store error');
+      await save(key, value);
+    };
+    const update = device.setCapabilityValue;
+    let capabilityRejected = false;
+    device.setCapabilityValue = async (key, value) => {
+      trace.push(['capability', f.now(), key, value]);
+      if (!capabilityRejected) {
+        capabilityRejected = true;
+        throw new Error('simulated capability error');
+      }
+      await update(key, value);
+    };
+    const card = f.cards.get(newCard);
+    const trigger = card.trigger;
+    let attempts = 0;
+    card.trigger = async function (target, tokens, state) {
+      trace.push(['trigger', f.now(), target === device, copy(tokens), copy(state)]);
+      if (target === device && ++attempts === 1) throw new Error('simulated trigger error');
+      return trigger.call(this, target, tokens, state);
+    };
+    const checkpoints = [];
+    for (const interval of [2000, 30000, 15000, 30000, 30000, 30000, 30000]) {
+      await f.advance(interval);
+      checkpoints.push({
+        timers: [...f.timers.values()].map(({ at }) => at).sort(),
+        store: copy(device.store),
+        staged: Object.fromEntries(Object.entries(device.pendingState)
+          .map(([endpoint, state]) => [endpoint, copy(state.deliveries)])),
+        queue: copy(device.deliveries),
+        caps: copy(device.caps),
+        notifications: f.events(device),
+      });
+    }
+    assert.equal(requests, 6);
+    assert.deepEqual(f.events(device), [[newCard, 'one'], [cancelCard, 'one']]);
+    return { trace, calls: copy(f.calls), checkpoints };
+  }
+  assert.deepEqual(await replay(true), await replay(false));
+});
+
+test('health reports the scheduled retry including jitter and follows mode changes and deletion', async () => {
+  const f = fixture(async endpoint => {
+    if (endpoint === 'production') throw new Error('simulated timeout');
+    return feed([]);
+  }, 'sv', 0.8);
+  await f.start();
+  const device = await f.add('00');
+  const other = await f.add('24');
+  await f.advance(2000);
+  const retryAt = f.now() + 34000;
+  assert.equal((await readHealth(f)).sources.production.nextRetryAt, retryAt);
+  await device.changeMode(true);
+  let snapshot = await readHealth(f);
+  assert.equal(snapshot.sources.production.active, true);
+  assert.equal(snapshot.sources.test.active, true);
+  await other.onDeleted();
+  snapshot = await readHealth(f);
+  assert.equal(snapshot.sources.production.active, false);
+  assert.equal(snapshot.sources.production.nextRetryAt, null);
+  await f.advance(100);
+  assert.equal(f.calls[1].endpoint, 'test');
+  await device.onDeleted();
+  assert.equal((await readHealth(f)).sources.test.active, false);
+});

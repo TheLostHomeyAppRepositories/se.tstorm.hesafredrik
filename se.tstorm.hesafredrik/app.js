@@ -3,6 +3,7 @@
 const Homey = require('homey');
 const axios = require('axios');
 const { normalizeAlerts } = require('./drivers/vma/alerts');
+const { Health, bestEffort } = require('./health');
 
 const ENDPOINTS = {
   production: 'https://vmaapi.sr.se/api/v3/alerts',
@@ -29,11 +30,31 @@ class HesaFredrikApp extends Homey.App {
   async onInit() {
     this.stopped = false;
     this.polls = new Map();
+    this.health = null;
+    bestEffort(() => {
+      this.health = new Health(Object.keys(ENDPOINTS), Date.now(), this);
+    });
     for (const endpoint of Object.keys(ENDPOINTS)) {
       this.polls.set(endpoint, {
         timer: null, due: 0, request: null, wakeAt: Infinity, failures: 0, retryAt: 0,
       });
       this.requestPoll(endpoint, 2000);
+    }
+  }
+
+  getHealth() {
+    if (this.stopped || !this.health) throw new Error('VMA health unavailable');
+    return this.health.snapshot(Date.now(), this.polls);
+  }
+
+  observeDeviceAvailability(changedDevice, endpoint) {
+    if (this.stopped || !this.health) return;
+    const devices = this.homey.drivers.getDriver('vma').getDevices();
+    const active = new Set(devices.filter((device) => device !== changedDevice)
+      .map((device) => device.getPollTarget()).filter(Boolean).map((target) => target.endpoint));
+    if (endpoint) active.add(endpoint);
+    for (const source of Object.keys(ENDPOINTS)) {
+      bestEffort(() => this.health.activity(source, active.has(source)));
     }
   }
 
@@ -67,21 +88,36 @@ class HesaFredrikApp extends Homey.App {
       const targets = driver.getDevices()
         .map((device) => ({ device, target: device.getPollTarget() }))
         .filter(({ target }) => target && target.endpoint === endpoint);
+      bestEffort(() => this.health.activity(endpoint, targets.length > 0));
       if (!targets.length) return;
 
       poll.request = axios.CancelToken.source();
       const alerts = await this.fetchAlerts(endpoint, poll);
       if (!isCurrent() || !alerts) return;
 
+      let issues;
+      bestEffort(() => {
+        issues = new Set();
+      });
       await Promise.all(targets.map(async ({ device, target }) => {
+        let storeFailed = false;
+        const report = (stage) => bestEffort(() => {
+          if (stage === 'store') storeFailed = true;
+          issues.add(stage);
+        });
         try {
-          await device.processAlerts(alerts, target, isCurrent);
+          await device.processAlerts(alerts, target, isCurrent, report);
         } catch (error) {
-          this.error(`Failed to process VMA alerts for ${device.getName()}:`, error);
+          if (!storeFailed) report('queue');
         }
       }));
+      bestEffort(() => {
+        if (isCurrent()) this.health.processing(endpoint, issues);
+      });
     } catch (error) {
-      this.error(`VMA ${endpoint} poll failed:`, error);
+      bestEffort(() => {
+        if (isCurrent()) this.health.processing(endpoint, ['poll']);
+      });
     } finally {
       poll.request = null;
       const delay = Math.min(POLL_INTERVAL + Math.floor(Math.random() * POLL_JITTER),
@@ -92,6 +128,7 @@ class HesaFredrikApp extends Homey.App {
   }
 
   async fetchAlerts(endpoint, poll) {
+    let received = false;
     try {
       const response = await axios.get(ENDPOINTS[endpoint], {
         timeout: REQUEST_TIMEOUT,
@@ -101,11 +138,18 @@ class HesaFredrikApp extends Homey.App {
           Accept: 'application/json',
         },
       });
+      received = true;
       const alerts = response.data && response.data.alerts;
       if (!Array.isArray(alerts)) throw new Error('Invalid VMA response: alerts must be an array');
       poll.failures = 0;
       poll.retryAt = 0;
-      return normalizeAlerts(alerts, endpoint);
+      const normalized = normalizeAlerts(alerts, endpoint);
+      bestEffort(() => {
+        if (!this.stopped && this.polls.get(endpoint) === poll) {
+          this.health.success(endpoint, Date.now(), alerts.length, normalized.length);
+        }
+      });
+      return normalized;
     } catch (error) {
       if (this.stopped) return null;
       poll.failures = Math.min(poll.failures + 1, 10);
@@ -114,7 +158,14 @@ class HesaFredrikApp extends Homey.App {
       const header = headers && (headers['retry-after'] || headers['Retry-After']);
       const backoff = Math.min(POLL_INTERVAL * 2 ** (poll.failures - 1), MAX_BACKOFF);
       poll.retryAt = Math.max(now + backoff, retryAfterTime(header, now));
-      this.error(`VMA ${endpoint} fetch failed:`, error.response ? error.response.status : error.message);
+      bestEffort(() => {
+        if (this.polls.get(endpoint) !== poll) return;
+        const status = error.response && error.response.status;
+        const isHttpError = Number.isInteger(status) && status >= 100 && status <= 599;
+        let kind = isHttpError ? 'http' : 'network';
+        if (received) kind = 'malformed';
+        this.health.failure(endpoint, kind, kind === 'http' ? status : null);
+      });
       return null;
     }
   }

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="/homey.js" data-origin="settings"></script>
+  <style>
+    main { padding-bottom: 1rem; }
+    section { margin-block: 1.25rem; }
+    h2 { font-size: 1.15rem; }
+    dl { margin-block: .5rem; }
+    dl div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .75rem; padding-block: .3rem; }
+    dt { font-weight: 600; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <header class="homey-header">
+    <h1 class="homey-title" data-label="title"></h1>
+  </header>
+  <main>
+    <p id="status" role="status"></p>
+    <div id="health" hidden>
+      <dl><div><dt data-label="started"></dt><dd id="started"></dd></div></dl>
+      <section id="production" aria-labelledby="production-title">
+        <h2 id="production-title" data-label="production"></h2>
+      </section>
+      <section id="test" aria-labelledby="test-title">
+        <h2 id="test-title" data-label="test"></h2>
+      </section>
+      <p data-label="empty"></p>
+    </div>
+    <template id="source-fields">
+      <dl>
+        <div><dt data-label="polling"></dt><dd data-value="polling"></dd></div>
+        <div><dt data-label="latest"></dt><dd data-value="latest"></dd></div>
+        <div><dt data-label="previous"></dt><dd data-value="previous"></dd></div>
+        <div><dt data-label="counts"></dt><dd data-value="counts"></dd></div>
+        <div><dt data-label="fetch"></dt><dd data-value="fetch"></dd></div>
+        <div><dt data-label="retry"></dt><dd data-value="retry"></dd></div>
+        <div><dt data-label="processing"></dt><dd data-value="processing"></dd></div>
+      </dl>
+    </template>
+  </main>
+
+  <script>
+    function onHomeyReady(Homey) {
+      const t = (key) => Homey.__('health.' + key);
+      const language = t('language') === 'sv' ? 'sv' : 'en';
+      document.documentElement.lang = language;
+      const dateFormat = new Intl.DateTimeFormat(language, {
+        year: 'numeric', month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit', second: '2-digit',
+      });
+      const numberFormat = new Intl.NumberFormat(language);
+      const status = document.getElementById('status');
+      const health = document.getElementById('health');
+      const template = document.getElementById('source-fields');
+      const endpoints = ['production', 'test'];
+      for (const endpoint of endpoints) {
+        document.getElementById(endpoint).appendChild(template.content.cloneNode(true));
+      }
+      for (const label of document.querySelectorAll('[data-label]')) {
+        label.textContent = t(label.dataset.label);
+      }
+
+      function timestamp(value) {
+        return Number.isFinite(value) && Math.abs(value) <= 8640000000000000
+          ? dateFormat.format(value) : t('unknown');
+      }
+
+      function renderSource(endpoint, source) {
+        const [latest, previous] = source.successes;
+        const fields = document.getElementById(endpoint).querySelectorAll('[data-value]');
+        const fetchError = source.fetchError;
+        const knownIssues = ['poll', 'queue', 'store', 'capability', 'trigger'];
+        const counts = latest && [latest.rawCount, latest.normalizedCount];
+        let polling = 'waiting';
+        if (source.active === false) polling = 'inactive';
+        else if (source.stale) polling = 'stale';
+        else if (latest) polling = 'recent';
+        let fetch = t('none');
+        if (fetchError) {
+          if (fetchError.kind === 'http' && Number.isInteger(fetchError.status)
+            && fetchError.status >= 100 && fetchError.status <= 599) {
+            fetch = 'HTTP ' + fetchError.status;
+          } else {
+            fetch = t(fetchError.kind === 'malformed' ? 'malformed' : 'network');
+          }
+        }
+        const issues = source.processingErrors
+          .map((issue) => t(knownIssues.includes(issue) ? issue : 'unknown'));
+        const values = {
+          polling: t(polling),
+          latest: timestamp(latest && latest.at),
+          previous: timestamp(previous && previous.at),
+          counts: counts && counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+            ? counts.map((count) => numberFormat.format(count)).join(' / ') : t('unknown'),
+          fetch,
+          retry: timestamp(source.nextRetryAt),
+          processing: issues.length ? issues.join(', ') : t('none'),
+        };
+        for (const field of fields) field.textContent = values[field.dataset.value];
+      }
+
+      function unavailable() {
+        health.hidden = true;
+        status.textContent = t('unavailable');
+      }
+
+      function render(snapshot) {
+        document.getElementById('started').textContent = timestamp(snapshot.startedAt);
+        for (const endpoint of endpoints) renderSource(endpoint, snapshot.sources[endpoint]);
+        status.textContent = '';
+        health.hidden = false;
+      }
+
+      let refreshTimer;
+      let responseTimer;
+      let pending = false;
+      let generation = 0;
+      let pageHidden = false;
+      const visible = () => !document.hidden && !pageHidden;
+
+      function refresh() {
+        if (!visible() || pending) return;
+        pending = true;
+        const requestGeneration = generation;
+        let completed = false;
+        responseTimer = setTimeout(() => {
+          if (visible() && requestGeneration === generation) unavailable();
+        }, 10000);
+
+        function complete(error, snapshot) {
+          if (completed) return;
+          completed = true;
+          pending = false;
+          clearTimeout(responseTimer);
+          if (!visible()) return;
+          if (requestGeneration !== generation) {
+            refresh();
+            return;
+          }
+          try {
+            if (error) unavailable();
+            else render(snapshot);
+          } catch (renderError) {
+            unavailable();
+          }
+          refreshTimer = setTimeout(refresh, 5000);
+        }
+
+        try {
+          Homey.api('GET', '/health', null, complete);
+        } catch (error) {
+          complete(error);
+        }
+      }
+
+      function visibilityChanged() {
+        clearTimeout(refreshTimer);
+        if (!visible()) {
+          generation += 1;
+          clearTimeout(responseTimer);
+        } else if (pending) {
+          // Let the outstanding SDK call finish before asking for a current snapshot.
+          unavailable();
+        } else {
+          refresh();
+        }
+      }
+
+      document.addEventListener('visibilitychange', visibilityChanged);
+      window.addEventListener('pagehide', () => {
+        pageHidden = true;
+        visibilityChanged();
+      });
+      window.addEventListener('pageshow', () => {
+        if (!pageHidden) return;
+        pageHidden = false;
+        visibilityChanged();
+      });
+      status.textContent = t('loading');
+      Homey.ready();
+      refresh();
+    }
+  </script>
+</body>
+</html>

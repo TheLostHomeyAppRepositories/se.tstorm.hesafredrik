@@ -15,5 +15,35 @@
       "error_loading": "Fel vid laddning av områden:",
       "homey_not_available": "Homey-objekt inte tillgängligt"
     }
+  },
+  "health": {
+    "language": "sv",
+    "title": "Pollningsstatus",
+    "started": "Appen startade",
+    "production": "Produktion",
+    "test": "Test",
+    "polling": "Pollning",
+    "latest": "Senaste lyckade hämtning",
+    "previous": "Föregående lyckade hämtning",
+    "counts": "Mottagna / normaliserade meddelanden",
+    "fetch": "Hämtningsfel",
+    "retry": "Nästa försök",
+    "processing": "Fel vid senaste bearbetning",
+    "empty": "Ett tomt svar avslutar inget aktivt VMA.",
+    "unknown": "—",
+    "none": "Inga",
+    "waiting": "Väntar på första lyckade hämtningen sedan omstart",
+    "inactive": "Inaktiv · ingen enhet kan pollas",
+    "stale": "Inaktuell · senaste lyckade hämtning för minst 90 sekunder sedan",
+    "recent": "Nyligen lyckad hämtning",
+    "malformed": "Felaktigt svarsformat",
+    "network": "Nätverksfel eller tidsgräns överskriden",
+    "poll": "Förberedelse av pollning",
+    "queue": "Enhetsbearbetning eller kö",
+    "store": "Enhetens lagring",
+    "capability": "Uppdatering av enhetsstatus",
+    "trigger": "Anrop till Flow-trigger",
+    "loading": "Hämtar status…",
+    "unavailable": "Pollningsstatus är inte tillgänglig."
   }
 }
